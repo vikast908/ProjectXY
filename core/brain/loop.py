@@ -10,6 +10,7 @@ from core.actions.permissions import KillSignal
 from core.brain import skills
 from core.brain.client import make_client, stream_round
 from core.brain.tools import dispatch, get_schemas
+from core.memory import mind
 
 MAX_ROUNDS = 12
 
@@ -25,6 +26,12 @@ class Brain:
         app.active_skills = skills.match(user_text)          # inject task how-to for this turn
         if app.active_skills:
             trace.event("skills", matched=[s["name"] for s in app.active_skills])
+        # Recall relevant facts/lessons for this turn (sync, no LLM); reset per-turn learning state.
+        app.active_memory_block = mind.recall_block(app.memory, user_text) if app.memory_on else ""
+        app._turn_outcomes = []
+        app._turn_tools = []
+        if app.active_memory_block:
+            trace.event("memory_recall", chars=len(app.active_memory_block))
         tools = get_schemas(app.enable_actions)
         final_text = ""
         had_failure = False   # a failed tool → think harder on subsequent rounds
@@ -68,10 +75,11 @@ class Brain:
                 config.dlog(f"dispatch {tc.name} args={tc.args}")
                 out = await dispatch(app, tc.name, tc.args)
                 config.dlog(f"dispatch {tc.name} -> {len(out['text'])}c")
-                if out["text"].startswith("["):
-                    had_failure = True        # tool markers: [ERROR / [DENIED / [CANCELED / [blocked / [could not…
-                    # NB: substring 'could not' was removed — it false-matched benign
-                    # on-screen/page text and forced high-effort for no reason.
+                ok = not out["text"].startswith("[")   # markers ([ERROR/[DENIED/[blocked/[could not…) = failure
+                if not ok:
+                    had_failure = True
+                app._turn_outcomes.append({"tool": tc.name, "ok": ok, "result": out["text"]})
+                app._turn_tools.append(tc.name)
                 app.history_add_tool_result(tc.id, out["text"], out.get("image_b64"))
 
             app.prune_history()  # drop stale screenshots (design §4)

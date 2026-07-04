@@ -71,6 +71,16 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
 - Fire-and-forget coroutines must keep a strong ref (`self._spawn` / `_bg_tasks`) or the loop can GC
   them mid-flight. The sqlite `Store` is one shared connection — every access goes through its `_lock`.
 
+## Memory (design §12, shipped)
+
+Four stores in `core/memory/`: **facts** + **lessons** (`store.py` tables), **sessions** (episodic,
+FTS5), **skills** (procedural = `skills/*.md`, incl. agent-written `auto-*.md`). `mind.py` does
+recall (injected as a system message after skills, sync/no-LLM), and the learning loop — `reflect`
+(facts+lessons), `summarize_session`, `propose_skill` — all cheap JSON LLM calls run via `to_thread`
+in the background (`_learn_bg` / `_summarize_bg`), never blocking a turn. Tools: `remember`/`recall`.
+Toggle: `app.memory_on` (persisted in `ui_prefs.json`); off = no recall/auto-learn but keeps stored
+memory. It's all local SQLite (`data/`, gitignored) — memory never leaves the machine.
+
 ## Update discipline
 
 Keep **`design.md` §0** current as the as-built record; log deferrals in `roadmap.md`; append new

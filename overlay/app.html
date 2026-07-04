@@ -9,6 +9,7 @@
     <button id="sidetoggle" class="icon-btn" title="Toggle history (Ctrl+Alt+O opens panel)">☰</button>
     <div class="brand"><span class="brand-dot">◐</span> Jarvis</div>
     <div class="topright">
+      <button id="membtn" class="icon-btn" title="Memory — what the agent has learned">🧠</button>
       <span id="statepill" class="statepill idle">Idle</span>
       <span id="conn" class="conn off">connecting…</span>
     </div>
@@ -78,6 +79,16 @@
           </div></div>
         <div id="caps" class="caps"></div>
         <div class="hint">Click orb / <b>Ctrl+Alt+J</b> — talk &nbsp;·&nbsp; <b>Ctrl+Alt+.</b> — interrupt &nbsp;·&nbsp; <b>Ctrl+Alt+O</b> — this panel</div>
+      </section>
+
+      <section id="memory" class="memdrawer hidden">
+        <div class="memhead">
+          <label class="chk"><input type="checkbox" id="memtoggle" /><span>Memory (recall + auto-learn)</span></label>
+          <span id="memcounts" class="muted"></span>
+        </div>
+        <div class="memgroup"><h4>Facts</h4><div id="memfacts" class="memlist"></div></div>
+        <div class="memgroup"><h4>Lessons</h4><div id="memlessons" class="memlist"></div></div>
+        <div class="memgroup"><h4>Skills</h4><div id="memskills" class="memlist"></div></div>
       </section>
 
       <div id="controls">

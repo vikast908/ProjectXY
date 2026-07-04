@@ -102,11 +102,11 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 ### Phase 3 — Learning, polish & UX
 - **P3.1** Wake word ("Jarvis", Porcupine) → always-listening mode. **P3.2** True barge-in with
   acoustic echo cancellation (open mic during TTS).
-- **P3.3 Memory system** (`design.md` §12) — four stores (facts / sessions / skills / **lessons**)
-  so the agent learns from its own tasks and doesn't repeat mistakes. **M1** foundation (tables +
-  FTS5 + `remember`/`recall` + session summaries) → **M2** learning loop (facts + lessons; highest
-  value) → **M3** procedural skills → **M4** consolidation + Memory panel + optional embeddings.
-  *Sequence after the task-reliability upgrades so the loop doesn't learn from bad transcripts.*
+- **P3.3 Memory system** ✅ *(shipped 2026-07-05 — `design.md` §12 + §0)* — four stores (facts /
+  sessions / skills / **lessons**) so the agent learns from its own tasks and doesn't repeat
+  mistakes. **M1** foundation (tables + FTS5 + `remember`/`recall` + session summaries) ✅ → **M2**
+  learning loop (facts + lessons) ✅ → **M3** procedural skills (agent writes `skills/auto-*.md`) ✅ →
+  **M4** consolidation + Memory panel ✅. Live-verified end-to-end. Optional embeddings remain future.
 - **P3.4 Speech cleanup** ✅ *(shipped — FR-13)* — every spoken sentence is sanitized (no markdown
   symbols read aloud) and long answers are spoken only up to `SPEECH_MAX_CHARS` (~20 s), then
   "the rest is on your screen"; the panel keeps the full text.

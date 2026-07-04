@@ -93,6 +93,25 @@ The system is built and running. Deltas from the original plan below:
   tool call's args + full result (incl. which click resolver won), timings, and tracebacks. Read a
   turn back with `python scripts/showtrace.py`. This is the "just read the log and tell me what
   failed" surface, and the raw material the future learning loop (§12) will mine.
+### Update — 2026-07-05 (memory system M1–M4 shipped)
+
+The four-store memory (§12) is **built and live** (verified end-to-end: a turn "remember my name
+is Vikas, I like concise answers" produced a concise reply and the reflector wrote both facts).
+- **Storage** (`core/memory/store.py`): `mem_facts` + `mem_lessons` tables, `sessions.summary`, and
+  an FTS5 `turns_fts` index for episodic search — all under the write-lock; dedup-on-insert
+  (SequenceMatcher ≥0.82) + per-store row caps (M4 consolidation).
+- **Mind** (`core/memory/mind.py`): `recall_block` (inject user profile + matched facts/lessons per
+  turn), `recall_query` (the `recall` tool), `summarize_session` (M1), `reflect` (M2 — extract
+  facts + lessons after each turn), `propose_skill` (M3 — write `skills/auto-*.md` after a
+  successful multi-step task). All LLM calls are cheap JSON, run via `to_thread` off the loop.
+- **Tools:** `remember(text,kind)` and `recall(query)` — available in chat and action modes.
+- **Loop/main wiring:** recall is injected as a system message after the skills block; the learning
+  loop + skill proposal run in the background after a successful turn (`_learn_bg`); sessions are
+  summarized when left (clear / resume-away). Toggle: `memory_on` (persisted in `ui_prefs.json`) —
+  off disables recall + auto-learn but keeps stored memory.
+- **UI (M4):** a Memory panel (🧠 in the panel top bar) lists Facts / Lessons / Skills with delete,
+  a live count, and the on/off toggle.
+
 ### Update — 2026-07-05 (code-review hardening)
 
 A max-effort review fixed 15 correctness/robustness findings + a cleanup cluster:
@@ -325,7 +344,7 @@ Local **sqlite** (`data/projectxy.sqlite`, WAL): `sessions` (id, started_at, tit
 User config/preferences and the denylist also live here. No cloud storage. Screenshots are
 transient (sent to the vision helper, not persisted by default).
 
-## 12. Memory system (planned — Hermes-inspired)
+## 12. Memory system (Hermes-inspired) — SHIPPED 2026-07-05 (see §0 for as-built)
 
 The agent should **learn from its own tasks** and **not repeat mistakes**. Four stores, all in the
 existing sqlite DB (FTS5 is built in; embeddings optional later). Full plan + rationale:
@@ -345,7 +364,7 @@ runs cheap LLM calls — *ExtractFacts*, *DetectCorrection* (→ Lessons; the an
 consolidation. A **Memory panel** (Facts / Skills / Lessons / Sessions) + a write-approval toggle
 keep the user in control (matches the safety ethos, §9).
 
-**Phasing:** M1 foundation (tables + FTS5 + `remember`/`recall` + session summaries) → M2 learning
-loop (facts + lessons; the highest-value phase) → M3 procedural skills → M4 consolidation + UI +
-optional embeddings. Sequence relative to task-reliability work: ship the hearing/seeing/planning
-upgrades first so the loop doesn't learn from garbage transcripts.
+**Phasing (all shipped 2026-07-05):** M1 foundation (tables + FTS5 + `remember`/`recall` + session
+summaries) ✅ → M2 learning loop (facts + lessons) ✅ → M3 procedural skills (agent writes
+`skills/auto-*.md`) ✅ → M4 consolidation (dedup + row caps) + Memory panel ✅. Optional embeddings for
+semantic recall remain a future refinement (recall is keyword/FTS-based today).

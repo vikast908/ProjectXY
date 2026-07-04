@@ -38,11 +38,16 @@ class App:
         # conversation session (ChatGPT-style). None => a fresh session is created
         # lazily on the next spoken/typed turn; "Clear"/New chat resets it to None.
         self.session_id: int | None = None
-        self.orb_design = self._load_orb_pref()   # persisted overlay orb style
+        _ui = self._load_ui()
+        self.orb_design = _ui.get("orb", "plasma")                      # persisted overlay orb style
+        self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
 
         # agent context
         self.history: list[dict] = []     # OpenAI-format messages (system added separately)
         self.active_skills: list = []     # skill how-tos matched for the current turn
+        self.active_memory_block = ""     # recalled facts/lessons injected this turn (§12)
+        self._turn_outcomes: list = []    # per-turn tool outcomes → the learning loop
+        self._turn_tools: list = []       # per-turn tool sequence → skill proposal
         self.last_elements: dict = {}
         self.last_ocr_boxes: list = []    # OCR text boxes (screen coords) for click-by-text
         self._browser_active_turn = False  # once a browser tool runs, lock the turn to browser context
@@ -104,6 +109,7 @@ class App:
         await self._send(ws, self._history_msg())
         await self._send(ws, self._sessions_msg())
         await self._send(ws, {"type": "orb", "value": self.orb_design})
+        await self._send(ws, {"type": "memory_state", "on": self.memory_on})
         try:
             async for raw in ws:
                 try:
@@ -143,15 +149,16 @@ class App:
     async def emit_action(self, tool, status, desc):
         await self.emit({"type": "action", "tool": tool, "status": status, "desc": desc})
 
-    def _load_orb_pref(self) -> str:
+    def _load_ui(self) -> dict:
         try:
-            return json.loads((config.DATA_DIR / "ui_prefs.json").read_text()).get("orb", "plasma")
+            return json.loads((config.DATA_DIR / "ui_prefs.json").read_text())
         except Exception:
-            return "plasma"
+            return {}
 
-    def _save_orb_pref(self) -> None:
+    def _save_ui(self) -> None:
         try:
-            (config.DATA_DIR / "ui_prefs.json").write_text(json.dumps({"orb": self.orb_design}))
+            (config.DATA_DIR / "ui_prefs.json").write_text(
+                json.dumps({"orb": self.orb_design, "memory": self.memory_on}))
         except Exception:
             pass
 
@@ -166,6 +173,34 @@ class App:
     def _sessions_msg(self) -> dict:
         return {"type": "sessions", "list": self.memory.list_sessions(),
                 "active": self.session_id}
+
+    def _memory_msg(self) -> dict:
+        from core.brain import skills
+        return {"type": "memory", "on": self.memory_on,
+                "facts": self.memory.get_facts(200),
+                "lessons": self.memory.get_lessons(200),
+                "skills": [{"name": s["name"], "triggers": ", ".join(s["triggers"])} for s in skills.load()],
+                "counts": self.memory.mem_counts()}
+
+    async def _learn_bg(self, user_text: str, answer: str):
+        """Background learning loop (M2/M3): extract facts + lessons, and after a
+        successful multi-step task propose a reusable skill. Never blocks the turn."""
+        from core.memory import mind
+        try:
+            await asyncio.to_thread(mind.reflect, self.memory, self.session_id,
+                                    user_text, answer, list(self._turn_outcomes))
+            if len(self._turn_tools) >= 2 and all(o.get("ok") for o in self._turn_outcomes):
+                await asyncio.to_thread(mind.propose_skill, self.memory,
+                                        user_text, list(self._turn_tools), answer)
+        except Exception as e:
+            trace.error("learn_bg", e)
+
+    async def _summarize_bg(self, session_id: int):
+        from core.memory import mind
+        try:
+            await asyncio.to_thread(mind.summarize_session, self.memory, session_id)
+        except Exception as e:
+            trace.error("summarize_bg", e)
 
     async def emit_sessions(self):
         await self.emit(self._sessions_msg())
@@ -221,14 +256,30 @@ class App:
         elif t == "get_config":
             await self.emit(self._config_msg())
         elif t == "clear_history":          # "New chat" — detach; next turn opens a fresh session
+            if self.memory_on and self.session_id is not None:
+                self._spawn(self._summarize_bg(self.session_id))   # summarize the chat being left
             self.history = []
             self.session_id = None
             await self.emit({"type": "history", "turns": []})
             await self.emit_sessions()
         elif t == "set_orb":
             self.orb_design = m.get("value", "plasma")
-            self._save_orb_pref()
+            self._save_ui()
             await self.emit({"type": "orb", "value": self.orb_design})
+        elif t == "set_memory":                 # Memory on/off toggle (recall + auto-learn)
+            self.memory_on = bool(m.get("on"))
+            self._save_ui()
+            await self.emit({"type": "memory_state", "on": self.memory_on})
+        elif t == "get_memory":                 # Memory panel snapshot
+            await self.emit(self._memory_msg())
+        elif t == "delete_fact":
+            if m.get("id") is not None:
+                self.memory.delete_fact(int(m["id"]))
+                await self.emit(self._memory_msg())
+        elif t == "delete_lesson":
+            if m.get("id") is not None:
+                self.memory.delete_lesson(int(m["id"]))
+                await self.emit(self._memory_msg())
         elif t == "list_sessions":
             await self.emit_sessions()
         elif t == "get_session":            # view a past session (read-only)
@@ -292,6 +343,8 @@ class App:
     async def _resume_session(self, sid: int):
         """Make a stored session the live conversation and rebuild the brain context
         from its text turns (tool calls aren't persisted — a clean chat context)."""
+        if self.memory_on and self.session_id is not None and self.session_id != sid:
+            self._spawn(self._summarize_bg(self.session_id))   # summarize the one being left
         turns = self.memory.session_turns(sid)
         self.session_id = sid
         self.history = [{"role": t["role"], "content": t["text"]} for t in turns]
@@ -431,6 +484,8 @@ class App:
             config.dlog(f"turn: brain done answer={answer[:80]!r}")
             trace.event("answer", text=answer)
             await self.emit({"type": "answer", "text": answer})
+            if self.memory_on and answer:          # learn from the turn (background, non-blocking)
+                self._spawn(self._learn_bg(text, answer))
         except asyncio.TimeoutError:
             config.dlog("turn: brain TIMEOUT")
             trace.event("turn_error", reason="timeout")
@@ -557,6 +612,8 @@ class App:
         blk = skills.block(self.active_skills)          # after the cached system prompt
         if blk:
             msgs.append({"role": "system", "content": blk})
+        if self.active_memory_block:                    # recalled facts/lessons (§12)
+            msgs.append({"role": "system", "content": self.active_memory_block})
         return msgs + self.history
 
     def history_add_user(self, text: str):

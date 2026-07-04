@@ -39,6 +39,8 @@ function handle(m) {
     case 'config': fillConfig(m); break;
     case 'sessions': sessionsList = m.list || []; activeId = (m.active ?? null); renderSessions(); break;
     case 'orb': $('orbdesign').value = m.value || 'plasma'; break;
+    case 'memory_state': $('memtoggle').checked = !!m.on; break;
+    case 'memory': renderMemory(m); break;
     case 'history':                            // the live/current session's turns
       viewing = null; hideBanner(); renderTurns(m.turns || []); renderSessions(); break;
     case 'session_detail':                     // a past session, read-only view
@@ -156,6 +158,32 @@ function openSession(id) {
 function showBanner() { $('viewbanner').classList.remove('hidden'); }
 function hideBanner() { $('viewbanner').classList.add('hidden'); }
 
+// ---- memory panel ----
+function memRow(text, onDelete) {
+  const d = document.createElement('div'); d.className = 'memitem';
+  const s = document.createElement('span'); s.className = 'memtext'; s.textContent = text; d.appendChild(s);
+  if (onDelete) {
+    const x = document.createElement('button'); x.className = 'memdel'; x.textContent = '✕'; x.title = 'Forget';
+    x.onclick = onDelete; d.appendChild(x);
+  }
+  return d;
+}
+function fillMem(el, items, render, onDelete, empty) {
+  el.innerHTML = '';
+  if (!items || !items.length) { el.innerHTML = `<div class="memempty">${empty}</div>`; return; }
+  for (const it of items) el.appendChild(memRow(render(it), onDelete ? () => onDelete(it) : null));
+}
+function renderMemory(m) {
+  $('memtoggle').checked = !!m.on;
+  const c = m.counts || {};
+  $('memcounts').textContent = `${c.facts || 0} facts · ${c.lessons || 0} lessons · ${c.sessions || 0} sessions`;
+  fillMem($('memfacts'), m.facts, (f) => `[${f.kind}] ${f.text}`,
+          (f) => send({ type: 'delete_fact', id: f.id }), 'Nothing learned yet.');
+  fillMem($('memlessons'), m.lessons, (l) => `When ${l.mistake} → ${l.correction}`,
+          (l) => send({ type: 'delete_lesson', id: l.id }), 'No lessons yet.');
+  fillMem($('memskills'), m.skills, (s) => s.name, null, 'No skills.');
+}
+
 // ---- config / capabilities ----
 function fillConfig(m) {
   if (document.activeElement !== $('model')) $('model').value = m.model || '';
@@ -197,6 +225,8 @@ let orbShown = true;
 $('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
 function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Show orb'; }
 window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
+$('membtn').onclick = () => { const m = $('memory'); m.classList.toggle('hidden'); if (!m.classList.contains('hidden')) send({ type: 'get_memory' }); };
+$('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
 $('search').oninput = () => renderSessions();
 $('resume').onclick = () => { if (viewing !== null) send({ type: 'resume_session', id: viewing }); };
 $('closeview').onclick = () => send({ type: 'get_history' });

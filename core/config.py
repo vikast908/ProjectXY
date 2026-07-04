@@ -80,6 +80,14 @@ SAMPLE_RATE = 16000
 VAD_SILENCE_MS = 600          # end-of-utterance silence to endpoint (preroll guards onsets)
 VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset, so word starts aren't clipped
 
+# --- memory (design §12: facts / episodic / skills / lessons) ---
+MEMORY_ENABLED = os.environ.get("PROJECTXY_MEMORY", "1") == "1"
+MEMORY_WRITE_APPROVAL = os.environ.get("PROJECTXY_MEMORY_APPROVAL", "0") == "1"  # gate auto-writes
+MEM_FACTS_MAX = int(os.environ.get("PROJECTXY_MEM_FACTS_MAX", "200"))
+MEM_LESSONS_MAX = int(os.environ.get("PROJECTXY_MEM_LESSONS_MAX", "200"))
+MEM_INJECT_FACTS = 8         # top facts injected into a turn's context
+MEM_INJECT_LESSONS = 6       # top lessons injected into a turn's context
+
 # --- wake word (phase 3) — openWakeWord (open source, local, no key) ---
 WAKE_MODEL = os.environ.get("PROJECTXY_WAKE_MODEL", "hey_jarvis")
 WAKE_THRESHOLD = float(os.environ.get("PROJECTXY_WAKE_THRESHOLD", "0.5"))

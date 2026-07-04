@@ -12,7 +12,7 @@ docs before the code:
 
 ```
 core/      Python service — state machine, brain (OpenRouter), voice, perception, actions
-           (desktop + browser/CDP), sessions, skills, trace log
+           (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills)
 overlay/   Electron UI — two windows: the ambient orb + a control panel (chat-history sessions,
            config, Stop/Interrupt/Clear); Tau light theme
 skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard)
@@ -23,8 +23,8 @@ scripts/   smoke_test.py (Phase-0 gate) · showtrace.py (read data/trace.jsonl) 
 > **Current status:** Phases 0–2 are built and running; see `design.md` §0 (as-built) and `plan.md`
 > §4 (roadmap). Includes sessions chat history, browser control (CDP), a per-task skill library,
 > a trace log, switchable orb designs, and the Tau UI — hardened by a max-effort code review
-> (2026-07-05). Next up: a learning **memory system** (`design.md` §12) and the Gmail email skill
-> (`roadmap.md`).
+> (2026-07-05), and now a four-store **learning memory** (facts / sessions / skills / lessons —
+> `design.md` §12, viewable in the 🧠 Memory panel). Next up: the Gmail email skill (`roadmap.md`).
 
 ## Quick start
 

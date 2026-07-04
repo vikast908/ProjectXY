@@ -140,6 +140,24 @@ _BROWSER_TOOLS = [
                        "required": ["for"]}}},
 ]
 
+_MEMORY_TOOLS = [
+    {"type": "function", "function": {
+        "name": "remember",
+        "description": "Save a durable fact about the user or their environment to long-term memory "
+                       "(a preference, a name, a setup detail) so you recall it in future sessions. "
+                       "Use when the user tells you something worth keeping.",
+        "parameters": {"type": "object",
+                       "properties": {"text": {"type": "string"},
+                                      "kind": {"type": "string", "enum": ["user", "env", "world"]}},
+                       "required": ["text"]}}},
+    {"type": "function", "function": {
+        "name": "recall",
+        "description": "Search your long-term memory — remembered facts and past conversations — for "
+                       "anything relevant to a query.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
+                       "required": ["query"]}}},
+]
+
 _CLIPBOARD_TOOLS = [
     {"type": "function", "function": {
         "name": "clipboard_get",
@@ -169,9 +187,10 @@ def _is_media_keys(keys) -> bool:
 
 
 def get_schemas(include_actions: bool) -> list[dict]:
+    base = _PERCEPTION_TOOLS + _MEMORY_TOOLS      # perception + memory are always available
     if include_actions:
-        return _PERCEPTION_TOOLS + _ACTION_TOOLS + _BROWSER_TOOLS + _CLIPBOARD_TOOLS
-    return _PERCEPTION_TOOLS
+        return base + _ACTION_TOOLS + _BROWSER_TOOLS + _CLIPBOARD_TOOLS
+    return base
 
 
 # --- dispatch --------------------------------------------------------------
@@ -347,6 +366,15 @@ async def dispatch(app, name: str, args: dict) -> dict:
 async def _dispatch(app, name: str, args: dict) -> dict:
     if name in _BROWSER_NAMES:
         return await _dispatch_browser(app, name, args)
+
+    if name == "remember":
+        kind = args.get("kind", "user")
+        kind = kind if kind in ("user", "env", "world") else "user"
+        fid = app.memory.add_fact(kind, args.get("text", ""), source_session=app.session_id)
+        return {"text": "Saved to memory." if fid > 0 else "(nothing new to save)"}
+    if name == "recall":
+        from core.memory import mind
+        return {"text": await asyncio.to_thread(mind.recall_query, app.memory, args.get("query", ""))}
 
     if name == "clipboard_get":
         from core.actions import clipboard

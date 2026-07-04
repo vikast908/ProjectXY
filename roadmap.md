@@ -16,13 +16,13 @@ Living list of things intentionally punted. Newest intent at top. See `design.md
   media, web-research, vscode, clipboard. Next candidates: form-filling/logins, calendar,
   file-explorer power-use, screenshots-to-file, reminders/timers (needs a scheduler).
 
-## Memory system (design.md §12 / plan.md P3.3)
+## Memory system — ✅ SHIPPED 2026-07-05 (design.md §12 / plan.md P3.3)
 
-The four-store Hermes-inspired memory (facts / sessions / skills / **lessons**) so the
-agent learns from its own tasks and stops repeating mistakes. M1 foundation → M2 learning
-loop → M3 procedural skills (agent proposes its own `skills/*.md` edits) → M4 consolidation
-+ Memory panel. The trace log (`data/trace.jsonl`) is the raw material the learning loop
-will mine. Sequence after the task-reliability work is stable.
+The four-store Hermes-inspired memory (facts / sessions / skills / **lessons**) is built:
+M1 foundation, M2 learning loop, M3 procedural skills (agent writes `skills/auto-*.md`), and
+M4 consolidation + Memory panel. Remaining refinement (deferred): **embeddings** for semantic
+recall (today recall is keyword/FTS5), and a per-item **write-approval** flow (today it's a
+single on/off toggle + delete-from-panel).
 
 ## Performance / quality
 
