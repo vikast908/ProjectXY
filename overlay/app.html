@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <link rel="stylesheet" href="renderer/app.css" />
+</head>
+<body>
+  <header id="topbar">
+    <button id="sidetoggle" class="icon-btn" title="Toggle history (Ctrl+Alt+O opens panel)">☰</button>
+    <div class="brand"><span class="brand-dot">◐</span> Jarvis</div>
+    <div class="topright">
+      <span id="statepill" class="statepill idle">Idle</span>
+      <span id="conn" class="conn off">connecting…</span>
+    </div>
+  </header>
+
+  <div id="body">
+    <aside id="sidebar">
+      <button id="newchat" class="newchat">+ New chat</button>
+      <input id="search" class="search" placeholder="Search conversations…" spellcheck="false" />
+      <div id="sessions" class="sessions"></div>
+    </aside>
+
+    <div id="maincol">
+      <div id="viewbanner" class="viewbanner hidden">
+        <span>👁 Viewing a past conversation</span>
+        <div class="vb-btns">
+          <button id="resume" class="mini primary-mini">Resume</button>
+          <button id="closeview" class="mini">Back to current</button>
+        </div>
+      </div>
+
+      <main id="chatwrap">
+        <div id="empty" class="empty">
+          <div class="empty-orb">◐</div>
+          <p>Click <b>Start listening</b> below (or the orb) and just talk.</p>
+        </div>
+        <div id="chat"></div>
+      </main>
+
+      <div id="confirm" class="confirm hidden">
+        <div id="confirm-q" class="confirm-q"></div>
+        <div class="confirm-btns">
+          <button id="confirm-deny" class="btn">Deny</button>
+          <button id="confirm-allow" class="btn danger">Allow</button>
+        </div>
+      </div>
+
+      <section id="settings" class="settings hidden">
+        <div class="setrow"><label>Brain model</label>
+          <div class="inline"><input id="model" spellcheck="false" /><button class="mini" data-set="model">Set</button></div></div>
+        <div class="setrow"><label>Vision model <span class="muted">(empty = off)</span></label>
+          <div class="inline"><input id="vmodel" spellcheck="false" /><button class="mini" data-set="vmodel">Set</button></div></div>
+        <div class="setrow"><label>Reasoning effort <span class="muted">(lower = faster)</span></label>
+          <select id="effort">
+            <option value="low">low (fastest)</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh (smartest)</option>
+          </select></div>
+        <label class="chk"><input type="checkbox" id="shadow" /><span>Preview actions before running</span></label>
+        <label class="chk"><input type="checkbox" id="actions" /><span>Enable desktop control (click / type / run)</span></label>
+        <div class="setrow"><label>Orb</label>
+          <div class="inline">
+            <select id="orbdesign">
+              <option value="plasma">Plasma</option>
+              <option value="aurora">Aurora</option>
+              <option value="halo">Halo</option>
+              <option value="pulse">Pulse</option>
+              <option value="constellation">Constellation</option>
+            </select>
+            <button id="orbtoggle" class="mini">Hide orb</button>
+          </div></div>
+        <div class="setrow"><label>Power</label>
+          <div class="inline">
+            <button id="bg" class="mini">🌙&nbsp; Run in background</button>
+            <button id="off" class="mini danger-mini">⏻&nbsp; Turn off</button>
+          </div></div>
+        <div id="caps" class="caps"></div>
+        <div class="hint">Click orb / <b>Ctrl+Alt+J</b> — talk &nbsp;·&nbsp; <b>Ctrl+Alt+.</b> — interrupt &nbsp;·&nbsp; <b>Ctrl+Alt+O</b> — this panel</div>
+      </section>
+
+      <div id="controls">
+        <button id="listen" class="primary">🎙&nbsp; Start listening</button>
+        <button id="interrupt" class="ctl" disabled>■ Interrupt</button>
+        <button id="clear" class="ctl">Clear</button>
+        <button id="gear" class="ctl icon" title="Settings">⚙</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer/app.js"></script>
+</body>
+</html>

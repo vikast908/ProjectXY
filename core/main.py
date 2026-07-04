@@ -1,0 +1,645 @@
+"""ProjectXY core service — entry point.
+
+Owns the asyncio event loop, the state machine, the WebSocket server that talks
+to the Electron overlay, the agent turn orchestration, the streamed-TTS queue,
+and the safety round-trips (confirm / preview) the tool layer awaits.
+
+Run:  python -m core.main
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+
+import websockets
+
+from core import config, trace
+from core.audio import mic, stt, tts
+from core.memory.store import Store
+from core.state import State, StateMachine
+
+PREVIEW_SECONDS = 0.8
+MAX_HISTORY = 60
+_SENTENCE_END = re.compile(r"[^.!?\n]*[.!?\n]")
+
+
+class App:
+    def __init__(self):
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.clients: set = set()
+        self.sm = StateMachine(on_change=self._on_state_change)
+
+        self.memory = Store()
+        self.brain = None                 # lazy — created in run() if key present
+        self.recorder = mic.Recorder()
+
+        # conversation session (ChatGPT-style). None => a fresh session is created
+        # lazily on the next spoken/typed turn; "Clear"/New chat resets it to None.
+        self.session_id: int | None = None
+        self.orb_design = self._load_orb_pref()   # persisted overlay orb style
+
+        # agent context
+        self.history: list[dict] = []     # OpenAI-format messages (system added separately)
+        self.active_skills: list = []     # skill how-tos matched for the current turn
+        self.last_elements: dict = {}
+        self.last_ocr_boxes: list = []    # OCR text boxes (screen coords) for click-by-text
+        self._browser_active_turn = False  # once a browser tool runs, lock the turn to browser context
+        self.enable_actions = True         # Phase 2 tools on/off
+        self.shadow_mode = True            # preview actions before executing (design §9)
+        # deepseek-v4-flash has no image input (confirmed via the P0.1 smoke test),
+        # so screenshots are NOT sent to the model — perception uses the UIA tree +
+        # OCR text (design §5). Set PROJECTXY_VISION=1 only with a vision-capable model.
+        self.vision_enabled = os.environ.get("PROJECTXY_VISION", "0") == "1"
+
+        # runtime
+        self.kill_event: asyncio.Event | None = None
+        self._pending_confirms: dict[str, asyncio.Future] = {}
+        self._confirm_seq = 0
+        self._cancel_action: asyncio.Event | None = None
+        self._sentence_buf = ""
+        self._speaking = False
+        self._turn_task: asyncio.Task | None = None
+        # continuous ("open mic") listening
+        self.open_mic = False
+        self.listener = None
+        self._bg_tasks: set = set()        # strong refs to fire-and-forget tasks (avoid GC drop)
+
+    # --- server ---------------------------------------------------------
+    async def run(self):
+        self.loop = asyncio.get_running_loop()
+        self.kill_event = asyncio.Event()
+
+        if config.missing_key():
+            print("WARNING: OPENROUTER_API_KEY not set - the brain is disabled. "
+                  "Overlay/state still work; set the key in .env to enable answers.")
+        else:
+            try:
+                from core.brain.loop import Brain
+                self.brain = Brain(self)
+            except Exception as e:
+                print(f"WARNING: brain init failed ({e}). Set up deps / key.")
+
+        self._spawn(self._speaking_monitor())
+        self._spawn(self._warm_all())        # parallel warmups — avoid a slow first turn
+        self.sm.to(State.LISTENING)
+
+        # Bind the WS server FIRST — the capability probes (below, in _warm_all) import
+        # heavy modules (Kokoro/torch, Whisper) and must NOT gate the port bind.
+        async with websockets.serve(self._serve_client, config.WS_HOST, config.WS_PORT):
+            print(f"[core] listening on ws://{config.WS_HOST}:{config.WS_PORT}")
+            await asyncio.Future()  # run forever
+
+    async def _serve_client(self, ws, *_):
+        self.clients.add(ws)
+        config.dlog(f"[ws] client connected (total={len(self.clients)})")
+        await self._send(ws, {"type": "state", "state": self.sm.state.value})
+        await self._send(ws, {"type": "capabilities",
+                              "mic": mic.available(), "stt": stt.available(),
+                              "tts": tts.available(), "brain": self.brain is not None,
+                              "vision_helper": bool(config.VISION_MODEL),
+                              "actions": self.enable_actions, "shadow": self.shadow_mode})
+        await self._send(ws, self._config_msg())
+        await self._send(ws, self._history_msg())
+        await self._send(ws, self._sessions_msg())
+        await self._send(ws, {"type": "orb", "value": self.orb_design})
+        try:
+            async for raw in ws:
+                try:
+                    await self._handle_msg(json.loads(raw))
+                except Exception as e:
+                    print(f"[core] bad message: {e}")
+        finally:
+            self.clients.discard(ws)
+            config.dlog(f"[ws] client disconnected (total={len(self.clients)})")
+
+    # --- messaging out --------------------------------------------------
+    async def _send(self, ws, obj):
+        try:
+            await ws.send(json.dumps(obj))
+        except Exception:
+            self.clients.discard(ws)
+
+    async def emit(self, obj):
+        if not self.clients:
+            return
+        msg = json.dumps(obj)
+        targets = list(self.clients)
+        results = await asyncio.gather(*[c.send(msg) for c in targets],
+                                       return_exceptions=True)
+        for c, r in zip(targets, results):   # drop clients whose send failed
+            if isinstance(r, Exception):
+                self.clients.discard(c)
+
+    def _spawn(self, coro):
+        """Fire-and-forget a coroutine while holding a strong ref — otherwise the
+        event loop can GC the task mid-flight and silently drop the work."""
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    async def emit_action(self, tool, status, desc):
+        await self.emit({"type": "action", "tool": tool, "status": status, "desc": desc})
+
+    def _load_orb_pref(self) -> str:
+        try:
+            return json.loads((config.DATA_DIR / "ui_prefs.json").read_text()).get("orb", "plasma")
+        except Exception:
+            return "plasma"
+
+    def _save_orb_pref(self) -> None:
+        try:
+            (config.DATA_DIR / "ui_prefs.json").write_text(json.dumps({"orb": self.orb_design}))
+        except Exception:
+            pass
+
+    def _config_msg(self) -> dict:
+        return {"type": "config", "model": config.MODEL,
+                "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
+                "shadow": self.shadow_mode, "actions": self.enable_actions}
+
+    def _history_msg(self) -> dict:
+        return {"type": "history", "turns": self.memory.recent_turns(self.session_id, 40)}
+
+    def _sessions_msg(self) -> dict:
+        return {"type": "sessions", "list": self.memory.list_sessions(),
+                "active": self.session_id}
+
+    async def emit_sessions(self):
+        await self.emit(self._sessions_msg())
+
+    async def emit_config(self):
+        await self.emit(self._config_msg())
+
+    def _on_state_change(self, state: State):
+        config.dlog(f"[state] -> {state.value}")
+        if self.loop and self.loop.is_running():
+            self._spawn(self.emit({"type": "state", "state": state.value}))
+
+    # --- messaging in ---------------------------------------------------
+    async def _handle_msg(self, m: dict):
+        t = m.get("type")
+        config.dlog(f"[ws] recv {t}")
+        if t == "ptt":
+            await self.on_ptt(bool(m.get("down")))
+        elif t == "listen_toggle":
+            await self.on_listen_toggle()
+        elif t == "text":                      # typed input (useful w/o mic)
+            await self.on_text(m.get("text", ""))
+        elif t == "pause":
+            await self.on_pause()
+        elif t == "resume":
+            await self.on_resume()
+        elif t == "kill":
+            await self.on_kill()
+        elif t == "shutdown":
+            await self._shutdown()
+        elif t == "confirm_response":
+            self._resolve_confirm(m.get("id"), bool(m.get("allow")))
+        elif t == "cancel_action":
+            if self._cancel_action:
+                self._cancel_action.set()
+        elif t == "set_shadow":
+            self.shadow_mode = bool(m.get("on")); await self.emit_config()
+        elif t == "set_actions":
+            self.enable_actions = bool(m.get("on")); await self.emit_config()
+        elif t == "set_model":
+            if m.get("value"):
+                config.MODEL = m["value"]
+            await self.emit_config()
+        elif t == "set_vision_model":
+            config.VISION_MODEL = m.get("value", "")
+            await self.emit_config()
+        elif t == "set_effort":
+            if m.get("value"):
+                config.REASONING_EFFORT = m["value"]
+            await self.emit_config()
+        elif t == "get_history":
+            await self.emit(self._history_msg())
+        elif t == "get_config":
+            await self.emit(self._config_msg())
+        elif t == "clear_history":          # "New chat" — detach; next turn opens a fresh session
+            self.history = []
+            self.session_id = None
+            await self.emit({"type": "history", "turns": []})
+            await self.emit_sessions()
+        elif t == "set_orb":
+            self.orb_design = m.get("value", "plasma")
+            self._save_orb_pref()
+            await self.emit({"type": "orb", "value": self.orb_design})
+        elif t == "list_sessions":
+            await self.emit_sessions()
+        elif t == "get_session":            # view a past session (read-only)
+            sid = m.get("id")
+            if sid is not None:
+                await self.emit({"type": "session_detail", "id": int(sid),
+                                 "turns": self.memory.session_turns(int(sid))})
+        elif t == "resume_session":         # make a past session the live conversation
+            sid = m.get("id")
+            if sid is not None:
+                await self._resume_session(int(sid))
+        elif t == "delete_session":
+            sid = m.get("id")
+            if sid is not None:
+                self.memory.delete_session(int(sid))
+                if self.session_id == int(sid):
+                    self.session_id = None
+                    self.history = []
+                    await self.emit({"type": "history", "turns": []})
+                await self.emit_sessions()
+
+    # --- lifecycle handlers --------------------------------------------
+    async def on_ptt(self, down: bool):
+        if self.sm.state in (State.PAUSED, State.OFF):
+            return
+        if down:
+            if self._speaking:               # barge-in: stop talking
+                self.stop_speaking()
+            if self._turn_task and not self._turn_task.done():
+                self._turn_task.cancel()     # barge-in: abandon the in-flight turn
+            if not mic.available():
+                await self.emit({"type": "transcript", "role": "assistant",
+                                 "text": "Microphone support isn't installed (pip install sounddevice)."})
+                return
+            self.recorder.start()
+            await self.emit({"type": "recording", "on": True})
+        else:
+            await self.emit({"type": "recording", "on": False})
+            samples = self.recorder.stop()
+            self._turn_task = asyncio.create_task(self._turn_from_audio(samples))
+
+    async def on_text(self, text: str):
+        """Typed input. Uses the same barge-in/overlap guard as the audio path so a
+        second message (or typing mid-turn) can't run two turns over shared state."""
+        if not text.strip():
+            return
+        if self._speaking:
+            self.stop_speaking()
+        if self._turn_task and not self._turn_task.done():
+            self._turn_task.cancel()          # abandon the in-flight turn
+        self._turn_task = self._spawn(self._start_turn(text, source="text"))
+
+    async def on_pause(self):
+        self.stop_speaking()
+        await self._stop_listening()
+        self.sm.to(State.PAUSED)
+
+    async def on_resume(self):
+        self.sm.to(State.LISTENING)
+
+    async def _resume_session(self, sid: int):
+        """Make a stored session the live conversation and rebuild the brain context
+        from its text turns (tool calls aren't persisted — a clean chat context)."""
+        turns = self.memory.session_turns(sid)
+        self.session_id = sid
+        self.history = [{"role": t["role"], "content": t["text"]} for t in turns]
+        self._trim()
+        config.dlog(f"[session] resumed {sid} ({len(turns)} turns)")
+        await self.emit(self._history_msg())
+        await self.emit_sessions()
+
+    async def on_listen_toggle(self):
+        """Toggle continuous ('open mic') listening — no holding required."""
+        config.dlog(f"[listen] toggle (open_mic={self.open_mic} state={self.sm.state.value} mic={mic.available()})")
+        if self.sm.state == State.OFF:
+            return
+        if self.open_mic:
+            await self._stop_listening()
+            return
+        if not mic.available():
+            config.dlog("[listen] mic unavailable")
+            await self.emit({"type": "transcript", "role": "assistant",
+                             "text": "Microphone support isn't installed."})
+            return
+        if self.sm.state == State.PAUSED:
+            self.sm.to(State.LISTENING)
+        self.listener = mic.ContinuousListener(
+            on_utterance=self._on_utterance,
+            # Gate the mic while ANY reply audio is pending (speaking OR still-queued
+            # sentences) or a turn is running — else the mic hears the agent between
+            # sentences and self-triggers.
+            is_paused=lambda: tts.busy() or self._turn_busy(),
+        )
+        if not await asyncio.to_thread(self.listener.start):   # True only if the mic actually opened
+            self.listener = None
+            config.dlog("[listen] mic failed to open")
+            await self.emit({"type": "transcript", "role": "assistant",
+                             "text": "I couldn't open the microphone."})
+            await self.emit({"type": "recording", "on": False})
+            return
+        self.open_mic = True
+        config.dlog("[listen] open-mic started")
+        await self.emit({"type": "recording", "on": True})
+
+    async def _stop_listening(self):
+        self.open_mic = False
+        if self.listener:
+            self.listener.stop()
+            self.listener = None
+        await self.emit({"type": "recording", "on": False})
+
+    def _turn_busy(self) -> bool:
+        return self._turn_task is not None and not self._turn_task.done()
+
+    def _on_utterance(self, samples):
+        # called from the listener thread; hop to the loop
+        busy = self._turn_busy()
+        config.dlog(f"[mic] utterance received (turn_busy={busy})")
+        if busy:
+            return
+        self.loop.call_soon_threadsafe(self._launch_turn, samples)
+
+    def _launch_turn(self, samples):
+        if self._turn_busy():
+            return
+        config.dlog("[turn] launching from audio")
+        self._turn_task = asyncio.create_task(self._turn_from_audio(samples))
+
+    async def _shutdown(self):
+        """Turn the agent fully off (requested from the overlay's 'Turn off')."""
+        config.dlog("[core] shutdown requested")
+        trace.event("shutdown")
+        try:
+            await self._stop_listening()
+        except Exception:
+            pass
+        self.stop_speaking()
+        try:
+            from core.actions import browser
+            await browser.shutdown()
+        except Exception:
+            pass
+        try:
+            await self.emit({"type": "state", "state": "off"})
+        except Exception:
+            pass
+        os._exit(0)          # daemon threads (tts/mic) die with the process — clean full stop
+
+    async def on_kill(self):
+        was_active = self._speaking or self._turn_busy()
+        if self.kill_event:
+            self.kill_event.set()
+        self.stop_speaking()
+        if self._turn_task and not self._turn_task.done():
+            self._turn_task.cancel()
+        if was_active:                       # only note a stop when something was running
+            await self.emit_action("-", "stopped", "Stopped")
+        self.sm.to(State.LISTENING)
+
+    # --- turns ----------------------------------------------------------
+    async def _turn_from_audio(self, samples):
+        import time as _t
+        n = 0 if samples is None else len(samples)
+        config.dlog(f"turn: transcribe start ({n} samples)")
+        _t0 = _t.time()
+        text = ""
+        if stt.available():
+            try:
+                text = await asyncio.wait_for(
+                    asyncio.to_thread(stt.transcribe, samples), timeout=20)
+            except asyncio.TimeoutError:
+                config.dlog("turn: transcribe TIMEOUT (>20s)")
+        secs = round(_t.time() - _t0, 2)
+        config.dlog(f"turn: transcript={text!r} ({secs}s)")
+        trace.event("stt", secs=secs, samples=n, transcript=text)
+        if not text:
+            await self.emit({"type": "transcript", "role": "system", "text": "(didn't catch that)"})
+            return
+        await self._start_turn(text, source="voice")
+
+    async def _start_turn(self, text: str, source: str = "text"):
+        if not text.strip():
+            return
+        trace.new_turn(source, text)
+        if self.brain is None:
+            await self.emit({"type": "transcript", "role": "assistant",
+                             "text": "Brain offline — set OPENROUTER_API_KEY in .env and restart."})
+            return
+        if self.kill_event:
+            self.kill_event.clear()
+        self._browser_active_turn = False    # fresh context each turn
+        if self.session_id is None:          # first turn of a fresh chat → open a session
+            self.session_id = self.memory.start_session(title=text)
+            await self.emit_sessions()
+        await self.emit({"type": "transcript", "role": "user", "text": text})
+        self.sm.to(State.ACTIVE)
+        try:
+            config.dlog("turn: brain start")
+            answer = await asyncio.wait_for(self.brain.run_turn(text), timeout=120)
+            config.dlog(f"turn: brain done answer={answer[:80]!r}")
+            trace.event("answer", text=answer)
+            await self.emit({"type": "answer", "text": answer})
+        except asyncio.TimeoutError:
+            config.dlog("turn: brain TIMEOUT")
+            trace.event("turn_error", reason="timeout")
+            self.stop_speaking()
+            await self.emit({"type": "transcript", "role": "assistant",
+                             "text": "[timed out — see data/trace.jsonl]"})
+        except asyncio.CancelledError:
+            trace.event("turn_error", reason="cancelled")   # barge-in / kill abandoned the turn
+        except Exception as e:
+            from core.actions.permissions import KillSignal
+            config.dlog(f"turn: brain error {e}")
+            if isinstance(e, KillSignal):
+                trace.event("turn_error", reason="killed")
+                self.stop_speaking()
+            else:
+                trace.error("start_turn", e)
+                await self.emit({"type": "transcript", "role": "assistant",
+                                 "text": f"[error: {e}]"})
+        finally:
+            self.sm.to(State.LISTENING)
+            self._spawn(self.emit_sessions())   # refresh sidebar (count/order)
+
+    # --- TTS (streamed sentences) --------------------------------------
+    def on_assistant_delta(self, text: str):
+        """Called on the loop thread as tokens stream in."""
+        if self.kill_event and self.kill_event.is_set():
+            return   # killed mid-stream: stop feeding the overlay + TTS
+        self._spawn(self.emit({"type": "assistant_delta", "text": text}))
+        self._sentence_buf += text
+        last = 0
+        for match in _SENTENCE_END.finditer(self._sentence_buf):
+            sentence = match.group().strip()
+            if sentence:
+                tts.speak(sentence)      # sanitized; the model keeps spoken answers short (voice-first)
+            last = match.end()
+        self._sentence_buf = self._sentence_buf[last:]
+
+    async def finish_speaking(self):
+        rest = self._sentence_buf.strip()
+        self._sentence_buf = ""
+        if rest:
+            tts.speak(rest)
+
+    def stop_speaking(self):
+        tts.stop()
+        self._sentence_buf = ""
+
+    async def _warm_all(self):
+        """Preload STT/TTS models, RapidOCR, and prime PortAudio so the first turn /
+        first Start isn't slow. The four are independent, so run them concurrently on
+        the thread pool (first-turn readiness = max, not sum)."""
+        def warm_stt():
+            import numpy as np
+            if stt.available():
+                stt.transcribe(np.zeros(16000, dtype="float32"))
+        def warm_ocr():
+            from core.perception import ocr
+            ocr._get_engine()      # RapidOCR init is 1-2s; pay it here, not on first capture
+        await asyncio.gather(
+            asyncio.to_thread(mic.prewarm),
+            asyncio.to_thread(warm_ocr),
+            asyncio.to_thread(warm_stt),
+            asyncio.to_thread(tts.warm),
+            return_exceptions=True,
+        )
+        # Probes are cached now (warm imported the heavy modules), so this is non-blocking.
+        print(f"[core] capabilities: mic={mic.available()} stt={stt.available()} "
+              f"tts={tts.available()} brain={self.brain is not None} "
+              f"vision_to_brain={self.vision_enabled} vision_helper={config.VISION_MODEL or 'off'}")
+
+    async def _speaking_monitor(self):
+        """Mirror the TTS engine's speaking state to the overlay (orb animation)."""
+        last = False
+        while True:
+            cur = tts.is_speaking()
+            if cur != last:
+                last = cur
+                self._speaking = cur
+                config.dlog(f"[tts] speaking={cur}")
+                await self.emit({"type": "speaking", "on": cur})
+            await asyncio.sleep(0.1)
+
+    # --- safety round-trips (awaited by the tool layer) ----------------
+    async def request_confirm(self, question: str, danger: bool) -> bool:
+        self._confirm_seq += 1
+        cid = str(self._confirm_seq)
+        fut = self.loop.create_future()
+        self._pending_confirms[cid] = fut
+        await self.emit({"type": "confirm_request", "id": cid,
+                         "question": question, "danger": danger})
+        if danger:                            # also speak the prompt (never voice-only, §9)
+            tts.speak(question)
+        try:
+            return await asyncio.wait_for(fut, timeout=120)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self._pending_confirms.pop(cid, None)
+
+    def _resolve_confirm(self, cid, allow: bool):
+        fut = self._pending_confirms.get(cid)
+        if fut and not fut.done():
+            fut.set_result(allow)
+
+    async def preview(self, desc: str) -> bool:
+        """Shadow-mode cancelable countdown. True = proceed, False = canceled."""
+        self._cancel_action = asyncio.Event()
+        await self.emit({"type": "action", "status": "preview",
+                         "desc": desc, "seconds": PREVIEW_SECONDS})
+        try:
+            await asyncio.wait_for(self._cancel_action.wait(), timeout=PREVIEW_SECONDS)
+            await self.emit_action("-", "canceled", desc)
+            return False
+        except asyncio.TimeoutError:
+            return True
+        finally:
+            self._cancel_action = None
+
+    # --- history --------------------------------------------------------
+    def build_messages(self) -> list[dict]:
+        from core.brain.prompts import SYSTEM_PROMPT
+        from core.brain import skills
+        msgs = [{"role": "system", "content": SYSTEM_PROMPT}]
+        blk = skills.block(self.active_skills)          # after the cached system prompt
+        if blk:
+            msgs.append({"role": "system", "content": blk})
+        return msgs + self.history
+
+    def history_add_user(self, text: str):
+        self.history.append({"role": "user", "content": text})
+        if self.session_id is not None:
+            self.memory.add_turn(self.session_id, "user", text)
+        self._trim()
+
+    def history_add_assistant(self, text: str, tool_calls: list):
+        msg = {"role": "assistant", "content": text or ""}
+        if tool_calls:
+            msg["tool_calls"] = [{
+                "id": tc.id, "type": "function",
+                "function": {"name": tc.name, "arguments": tc.raw_args or json.dumps(tc.args)},
+            } for tc in tool_calls]
+        self.history.append(msg)
+        if text and self.session_id is not None:
+            self.memory.add_turn(self.session_id, "assistant", text)
+
+    def history_add_tool_result(self, tool_call_id: str, text: str, image_b64=None):
+        self.history.append({"role": "tool", "tool_call_id": tool_call_id, "content": text})
+        if image_b64 and self.vision_enabled:
+            self.history.append({"role": "user", "content": [
+                {"type": "text", "text": "[screenshot for the capture_screen call above]"},
+                {"type": "image_url",
+                 "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+            ]})
+
+    def prune_history(self):
+        # keep only the most recent screenshot; replace older images with text
+        img_idxs = [i for i, m in enumerate(self.history)
+                    if isinstance(m.get("content"), list)
+                    and any(p.get("type") == "image_url" for p in m["content"])]
+        for i in img_idxs[:-1]:
+            self.history[i] = {"role": "user", "content": "[screenshot omitted to save context]"}
+        # capture_screen results are large (element dumps + descriptions); keep only
+        # the most recent, trim older ones so context/latency don't grow every turn.
+        # substring (not startswith): browser captures are prefixed with a "NOTE: …" banner.
+        cap_idxs = [i for i, m in enumerate(self.history)
+                    if m.get("role") == "tool" and isinstance(m.get("content"), str)
+                    and ("On-screen elements" in m["content"]
+                         or "(no accessibility" in m["content"])]
+        for i in cap_idxs[:-1]:
+            self.history[i] = {**self.history[i], "content": "[earlier screen capture omitted]"}
+
+    def _trim(self):
+        # soft cap; never start the window on a 'tool' message (would orphan it)
+        if len(self.history) <= MAX_HISTORY:
+            return
+        cut = len(self.history) - MAX_HISTORY
+        while cut < len(self.history) and self.history[cut].get("role") == "tool":
+            cut += 1
+        self.history = self.history[cut:]
+
+    def last_user_text(self) -> str | None:
+        """Most recent plain-text user message — used to focus the vision helper."""
+        for m in reversed(self.history):
+            if m.get("role") == "user" and isinstance(m.get("content"), str):
+                return m["content"]
+        return None
+
+
+def _set_dpi_aware():
+    """Make UIA physical coordinates match pyautogui clicks under Windows display
+    scaling — otherwise clicks land in the wrong place on scaled (125%/150%) displays."""
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)   # per-monitor v2
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def main():
+    _set_dpi_aware()
+    app = App()
+    try:
+        asyncio.run(app.run())
+    except KeyboardInterrupt:
+        print("\n[core] shutting down.")
+
+
+if __name__ == "__main__":
+    main()

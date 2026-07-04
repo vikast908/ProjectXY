@@ -1,0 +1,246 @@
+// Orb window — a WebGL ambient "presence", driven by agent state. Voice + state only;
+// it never shows text. Single-click = talk, right/double-click = panel.
+// Multiple switchable designs (set from the panel → core → 'orb' message).
+
+const WS_URL = 'ws://127.0.0.1:8765';
+const canvas = document.getElementById('orb');
+const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
+
+const VERT = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
+
+// Shared GLSL header: uniforms + hue/noise helpers, prepended to every design.
+const HEAD = `
+precision highp float;
+uniform vec2 iResolution; uniform float iTime; uniform float uHue; uniform float uIntensity;
+vec3 hue2rgb(float h){ h=h/360.0; vec3 k=vec3(3.0,2.0,1.0)/3.0;
+  vec3 p=abs(fract(vec3(h)+k)*6.0-3.0); return clamp(p-1.0,0.0,1.0); }
+float hash(vec2 p){ return fract(sin(dot(p, vec2(41.3,289.1)))*43758.5453); }
+float noise(vec2 p){ vec2 i=floor(p), f=fract(p);
+  float a=hash(i), b=hash(i+vec2(1.0,0.0)), c=hash(i+vec2(0.0,1.0)), d=hash(i+vec2(1.0,1.0));
+  vec2 u=f*f*(3.0-2.0*f); return mix(mix(a,b,u.x), mix(c,d,u.x), u.y); }
+float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<5;i++){ v+=a*noise(p); p*=2.0; a*=0.5; } return v; }
+vec2 uvpos(){ return (gl_FragCoord.xy*2.0 - iResolution)/min(iResolution.x,iResolution.y); }
+`;
+
+// --- designs (each defines main()) ---------------------------------------
+const SHADERS = {
+  // organic turbulent nebula
+  plasma: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.3+0.7*uIntensity); float ang=atan(uv.y,uv.x);
+    vec2 q=vec2(ang*1.5+t*0.6, r*3.0-t*0.8);
+    float n=fbm(q+fbm(q*1.7));
+    float body=smoothstep(0.98,0.30,r);
+    float rim=smoothstep(0.72,0.98,r)*smoothstep(1.02,0.82,r);
+    float glow=exp(-3.2*r); vec3 base=hue2rgb(uHue);
+    vec3 col=base*(0.30+0.95*n)*body;
+    col+=base*rim*(1.1+1.6*uIntensity);
+    col+=base*glow*(0.12+0.45*uIntensity)*(1.0-body);
+    col+=base*uIntensity*0.5*smoothstep(0.55,0.0,r);
+    float alpha=clamp(body+glow*0.30,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+  }`,
+
+  // liquid-glass: smooth flowing gradient bands with a glossy highlight
+  aurora: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.12+0.5*uIntensity); vec2 p=uv*2.2;
+    float w=sin(p.x*1.5+t + sin(p.y*1.7 - t*0.8)*1.3);
+    w+=0.6*sin(r*6.0 - t*2.0 + uIntensity*3.0);
+    float bands=0.5+0.5*sin(w*1.8 + noise(uv*3.0+t)*2.0);
+    vec3 base=hue2rgb(uHue), c2=hue2rgb(uHue+45.0);
+    float body=smoothstep(0.99,0.55,r);
+    float spec=pow(max(0.0,1.0-length(uv-vec2(-0.33,0.34))),6.0);
+    vec3 col=mix(base,c2,bands)*(0.45+0.7*bands)*body + vec3(1.0)*spec*0.55*body;
+    float rim=smoothstep(0.75,0.98,r)*smoothstep(1.02,0.85,r);
+    col+=base*rim*(0.8+1.2*uIntensity);
+    float glow=exp(-3.0*r); col+=base*glow*(0.10+0.30*uIntensity)*(1.0-body);
+    float alpha=clamp(body+glow*0.25,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+  }`,
+
+  // minimal luminous ring with a rotating bright arc, hollow center
+  halo: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.5+1.6*uIntensity);
+    float radius=0.60, thick=0.05+0.05*uIntensity;
+    float ring=smoothstep(thick,0.0,abs(r-radius));
+    float arc=pow(0.5+0.5*cos(a - t*1.5),3.0);
+    float arc2=pow(0.5+0.5*cos(a + t*2.3 + 1.5),2.0);
+    vec3 base=hue2rgb(uHue);
+    vec3 col=base*ring*(0.35+1.5*arc + 0.7*arc2*uIntensity);
+    float core=exp(-16.0*r)*(0.25+0.6*uIntensity); col+=base*core;
+    float alpha=clamp(ring + core + exp(-3.0*r)*0.12, 0.0, 1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+  }`,
+
+  // clean glass bubble with fake-3D shading + specular, gently breathing
+  pulse: HEAD + `
+  void main(){
+    vec2 uv=uvpos();
+    float breathe=0.02*sin(iTime*(1.1+2.0*uIntensity));
+    float r=length(uv)/(0.80+breathe+0.05*uIntensity);
+    vec3 base=hue2rgb(uHue);
+    float body=smoothstep(1.0,0.0,r);
+    float z=sqrt(max(0.0,1.0-r*r)); vec3 n=normalize(vec3(uv,z));
+    float diff=clamp(dot(n, normalize(vec3(-0.5,0.6,0.7))),0.0,1.0);
+    float spec=pow(diff,26.0);
+    vec3 col=base*(0.22+0.8*diff)*body + vec3(1.0)*spec*0.7*body;
+    float rim=smoothstep(0.55,1.0,r)*smoothstep(1.05,0.9,r);
+    col+=base*rim*(1.0+1.5*uIntensity);
+    float glow=exp(-3.2*r)*(0.10+0.4*uIntensity); col+=base*glow*(1.0-body);
+    float alpha=clamp(body+glow*0.30,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.9)),alpha);
+  }`,
+
+  // orbiting particle sphere (golden-angle points on a rotating globe)
+  constellation: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    vec3 base=hue2rgb(uHue); float t=iTime*(0.3+1.1*uIntensity);
+    vec3 col=vec3(0.0); float alpha=0.0;
+    for(int i=0;i<30;i++){
+      float fi=float(i);
+      float y=1.0-(fi/29.0)*2.0; float rad=sqrt(max(0.0,1.0-y*y));
+      float ang=fi*2.399963 + t*(1.0+0.3*sin(fi));
+      vec3 pos=vec3(cos(ang)*rad, y, sin(ang)*rad);
+      float ca=cos(t*0.4), sa=sin(t*0.4);
+      pos.yz=mat2(ca,sa,-sa,ca)*pos.yz;
+      float depth=0.5+0.5*pos.z;
+      float d=length(uv - pos.xy*0.60);
+      float g=exp(-pow(d/(0.045+0.03*depth),2.0))*(0.4+0.9*depth);
+      col+=base*g*(0.6+0.8*uIntensity); alpha+=g;
+    }
+    float glow=exp(-3.5*r)*(0.12+0.4*uIntensity); col+=base*glow; alpha+=glow*0.5;
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)), clamp(alpha,0.0,1.0));
+  }`,
+};
+
+// --- program management (switchable) -------------------------------------
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('shader:', gl.getShaderInfoLog(s));
+  return s;
+}
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+let prog = null, uRes, uTime, uHue, uInt, design = 'plasma';
+function setDesign(name) {
+  const frag = SHADERS[name] || SHADERS.plasma;
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, VERT));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, frag));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error('link:', gl.getProgramInfoLog(p)); return; }
+  gl.useProgram(p);
+  const aloc = gl.getAttribLocation(p, 'p');
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(aloc);
+  gl.vertexAttribPointer(aloc, 2, gl.FLOAT, false, 0, 0);
+  uRes = gl.getUniformLocation(p, 'iResolution');
+  uTime = gl.getUniformLocation(p, 'iTime');
+  uHue = gl.getUniformLocation(p, 'uHue');
+  uInt = gl.getUniformLocation(p, 'uIntensity');
+  if (prog) gl.deleteProgram(prog);
+  prog = p; design = SHADERS[name] ? name : 'plasma';
+}
+setDesign('plasma');
+
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(window.innerWidth * d);
+  canvas.height = Math.floor(window.innerHeight * d);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+}
+window.addEventListener('resize', resize); resize();
+
+// ---- state → orb look ----
+let agentState = 'off', speaking = false, recording = false, special = null;
+let hue = 180, intensity = 0.32, tHue = 180, tInt = 0.32;
+
+function retarget() {
+  if (special === 'preview') { tHue = 35; tInt = 0.85; }
+  else if (speaking) { tHue = 168; tInt = 0.9; }
+  else if (agentState === 'active') { tHue = 255; tInt = 0.7; }   // thinking
+  else if (recording) { tHue = 188; tInt = 1.0; }                 // open-mic listening
+  else if (agentState === 'paused') { tHue = 210; tInt = 0.06; }
+  else { tHue = 180; tInt = 0.32; }
+}
+
+const t0 = performance.now();
+function frame(now) {
+  const time = (now - t0) / 1000;
+  hue += (tHue - hue) * 0.08;
+  intensity += (tInt - intensity) * 0.08;
+  let disp = intensity;
+  if (speaking) disp = Math.min(1.0, intensity + 0.12 * Math.sin(time * 9.0));
+  gl.uniform2f(uRes, canvas.width, canvas.height);
+  gl.uniform1f(uTime, time);
+  gl.uniform1f(uHue, hue);
+  gl.uniform1f(uInt, disp);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---- websocket ----
+let ws = null;
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.onclose = () => setTimeout(connect, 1000);
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'state') agentState = m.state;
+    else if (m.type === 'recording') recording = m.on;
+    else if (m.type === 'speaking') speaking = m.on;
+    else if (m.type === 'orb') setDesign(m.value);          // design switch
+    else if (m.type === 'action') {
+      if (m.status === 'preview') special = 'preview';
+      else if (['done', 'canceled', 'killed', 'error'].includes(m.status)) special = null;
+    }
+    retarget();
+  };
+}
+function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
+connect();
+
+// ---- interactions ----
+let clickTimer = null;
+canvas.addEventListener('click', () => {
+  if (clickTimer) return;
+  clickTimer = setTimeout(() => { clickTimer = null; send({ type: 'listen_toggle' }); }, 220);
+});
+canvas.addEventListener('dblclick', () => {
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+  window.overlay.toggleApp();
+});
+canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); window.overlay.toggleApp(); });
+
+// click-through everywhere except over the orb disc (keeps your screen usable)
+let through = true;
+window.addEventListener('mousemove', (e) => {
+  const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+  const over = Math.hypot(e.clientX - cx, e.clientY - cy) < Math.min(cx, cy) * 0.92;
+  if (over && through) { through = false; window.overlay.setClickThrough(false); }
+  else if (!over && !through) { through = true; window.overlay.setClickThrough(true); }
+});
+
+window.overlay.onHotkey((name) => {
+  if (name === 'talk') send({ type: 'listen_toggle' });
+  else if (name === 'pause') send({ type: agentState === 'paused' ? 'resume' : 'pause' });
+  else if (name === 'kill') send({ type: 'kill' });
+});
+
+// Turn-off: forward the core shutdown over this window's WS too (belt-and-suspenders
+// so the core is told to stop even if the panel's socket is down).
+if (window.overlay.onCoreShutdown) window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));

@@ -1,0 +1,25 @@
+# secrets
+.env
+
+# python (covers .venv, .venv312, and any other venv variant)
+.venv*/
+__pycache__/
+*.pyc
+*.egg-info/
+
+# node / electron
+node_modules/
+
+# local data + models
+data/
+*.sqlite
+*.sqlite3
+models/
+*.onnx
+
+# os
+Thumbs.db
+.DS_Store
+
+# local session work-memory / handoff doc (not committed)
+resume.md

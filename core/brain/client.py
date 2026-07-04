@@ -1,0 +1,104 @@
+"""OpenRouter client wrapper + a single streaming round.
+
+OpenRouter is OpenAI-compatible; we point the OpenAI SDK at its base URL
+(design.md §2). `stream_round` runs one model call synchronously (meant to be
+called via asyncio.to_thread), streaming text deltas to `on_delta` and
+accumulating any tool calls.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from core import config
+
+
+def make_client():
+    from openai import OpenAI
+    return OpenAI(
+        base_url=config.OPENROUTER_BASE_URL,
+        api_key=config.OPENROUTER_API_KEY,
+        default_headers=config.OPENROUTER_HEADERS,
+    )
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    args: dict = field(default_factory=dict)
+    raw_args: str = ""
+
+
+@dataclass
+class RoundResult:
+    text: str
+    tool_calls: list[ToolCall]
+    finish_reason: Optional[str]
+
+
+def stream_round(
+    client,
+    messages: list[dict],
+    tools: Optional[list[dict]],
+    on_delta: Callable[[str], None],
+    effort: Optional[str] = None,
+) -> RoundResult:
+    """One streaming completion. Blocking — run in a worker thread.
+    `effort` overrides config.REASONING_EFFORT for this call (the loop raises it
+    during multi-step task execution)."""
+    eff = effort or config.REASONING_EFFORT
+    kwargs = dict(
+        model=config.MODEL,
+        messages=messages,
+        stream=True,
+    )
+    # Only request extended reasoning for the higher tiers; low/medium omit it
+    # entirely so the model responds fast (right default for a real-time voice loop).
+    if eff in ("high", "xhigh"):
+        kwargs["extra_body"] = {"reasoning": {"effort": eff}}
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = "auto"
+
+    stream = client.chat.completions.create(**kwargs)
+
+    text_parts: list[str] = []
+    partial: dict[int, dict] = {}   # index -> {"id","name","args"}
+    finish: Optional[str] = None
+
+    for chunk in stream:
+        if not chunk.choices:
+            continue
+        choice = chunk.choices[0]
+        delta = choice.delta
+        if getattr(delta, "content", None):
+            text_parts.append(delta.content)
+            on_delta(delta.content)
+        if getattr(delta, "tool_calls", None):
+            for tc in delta.tool_calls:
+                slot = partial.setdefault(tc.index, {"id": "", "name": "", "args": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                fn = getattr(tc, "function", None)
+                if fn:
+                    if fn.name:
+                        slot["name"] += fn.name
+                    if fn.arguments:
+                        slot["args"] += fn.arguments
+        if choice.finish_reason:
+            finish = choice.finish_reason
+
+    tool_calls: list[ToolCall] = []
+    for _, slot in sorted(partial.items()):
+        try:
+            args = json.loads(slot["args"]) if slot["args"].strip() else {}
+        except json.JSONDecodeError:
+            args = {}
+        tool_calls.append(
+            ToolCall(id=slot["id"] or f"call_{len(tool_calls)}",
+                     name=slot["name"], args=args, raw_args=slot["args"])
+        )
+
+    return RoundResult(text="".join(text_parts), tool_calls=tool_calls, finish_reason=finish)

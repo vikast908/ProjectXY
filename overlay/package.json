@@ -1,0 +1,12 @@
+{
+  "name": "projectxy-overlay",
+  "version": "0.1.0",
+  "description": "ProjectXY ambient overlay (Electron). Talks to the Python core over WebSocket.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

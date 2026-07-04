@@ -1,0 +1,99 @@
+"""Central configuration for ProjectXY.
+
+All modules import from here so constants (model, WS address, hotkeys, denylist)
+have a single source of truth. Values can be overridden via environment / .env.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()  # load .env from cwd / project root if present
+except Exception:  # python-dotenv not installed yet — env vars still work
+    pass
+
+# --- paths ---
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+DATA_DIR.mkdir(exist_ok=True)
+DB_PATH = DATA_DIR / "projectxy.sqlite"
+
+# --- brain / OpenRouter ---
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+MODEL = os.environ.get("PROJECTXY_MODEL", "deepseek/deepseek-v4-flash")
+REASONING_EFFORT = os.environ.get("PROJECTXY_REASONING_EFFORT", "low")  # low | medium | high | xhigh
+# During multi-step task EXECUTION (after the first tool call, when desktop actions
+# are enabled) the loop escalates to this tier so planning/verification is deeper.
+# The first response of a turn stays at REASONING_EFFORT to keep the voice loop snappy.
+ACTION_REASONING_EFFORT = os.environ.get("PROJECTXY_ACTION_EFFORT", "high")
+# Vision helper: a vision-capable model that describes screenshots as TEXT for the
+# text-only brain (deepseek-v4-flash has no image input). Empty string disables it.
+VISION_MODEL = os.environ.get("PROJECTXY_VISION_MODEL", "google/gemini-3.1-flash-lite-image")
+VISION_HELPER_MAX_TOKENS = 200   # output tokens dominate describe latency; terse is fast
+# OpenRouter attribution headers (optional but recommended)
+OPENROUTER_HEADERS = {
+    "HTTP-Referer": "http://localhost",
+    "X-Title": "ProjectXY",
+}
+
+# --- IPC (WebSocket to the Electron overlay) ---
+WS_HOST = os.environ.get("PROJECTXY_WS_HOST", "127.0.0.1")
+WS_PORT = int(os.environ.get("PROJECTXY_WS_PORT", "8765"))
+
+# --- browser control (Chrome DevTools Protocol via Playwright) ---
+# Deterministic web actuation beats pixel-clicking a browser window. We attach to a
+# Chrome exposing a debug port; if none is up, we launch Chrome on a persistent
+# automation profile (logins persist, your main Chrome is untouched). To use your
+# REAL profile/logins instead, start Chrome via scripts/start_chrome_debug.ps1.
+CHROME_PATH = os.environ.get("PROJECTXY_CHROME", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+CDP_PORT = int(os.environ.get("PROJECTXY_CDP_PORT", "9222"))
+CHROME_PROFILE_DIR = os.environ.get("PROJECTXY_CHROME_PROFILE", str(DATA_DIR / "chrome-automation"))
+
+# --- perception ---
+UIA_MAX_ELEMENTS = 80        # cap element list to bound tokens/latency (design §5)
+RICH_UIA_ELEMENTS = 10       # >= this many UIA elements => skip screenshot+vision (fast path)
+LOCATE_MAX_WIDTH = 1366      # downscale for the on-demand screenshot (OCR + vision + click coords)
+
+# --- safety (design §9) ---
+# Substring/regex-ish markers that force a confirmation even in autonomous mode.
+DESTRUCTIVE_MARKERS = [
+    "rm ", "del ", "rmdir", "format ", "drop table", "git push", "git reset --hard",
+    "shutdown", "reg delete", "mkfs", "> /dev/", "sudo ",
+]
+DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
+
+# --- audio ---
+# distil-small.en: markedly better than base.en on names/technical words, still CPU-fast.
+# (One-time ~150MB model download on first run.) Override with PROJECTXY_WHISPER_SIZE.
+STT_MODEL_SIZE = os.environ.get("PROJECTXY_WHISPER_SIZE", "distil-small.en")  # tiny/base/small/distil-small.en...
+STT_BEAM_SIZE = int(os.environ.get("PROJECTXY_WHISPER_BEAM", "1"))  # distil is greedy-tuned; bench: b5 = +0.15s, same text
+# Biases the decoder toward this domain's vocabulary so proper nouns aren't mangled
+# (the "agent"->"Asian" class of error). Keep it short; it's prepended each decode.
+STT_INITIAL_PROMPT = os.environ.get(
+    "PROJECTXY_WHISPER_PROMPT",
+    "Jarvis assistant. Terms: OpenRouter, DeepSeek, agent, GitHub, README, Python, "
+    "VS Code, Chrome, screenshot, overlay, memory, Kokoro.")
+SAMPLE_RATE = 16000
+VAD_SILENCE_MS = 600          # end-of-utterance silence to endpoint (preroll guards onsets)
+VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset, so word starts aren't clipped
+
+# --- wake word (phase 3) — openWakeWord (open source, local, no key) ---
+WAKE_MODEL = os.environ.get("PROJECTXY_WAKE_MODEL", "hey_jarvis")
+WAKE_THRESHOLD = float(os.environ.get("PROJECTXY_WAKE_THRESHOLD", "0.5"))
+
+
+def missing_key() -> bool:
+    return not OPENROUTER_API_KEY
+
+
+def dlog(msg: str) -> None:
+    """Unified flushed debug log for the whole app -> data/projectxy.log."""
+    try:
+        from datetime import datetime
+        with open(DATA_DIR / "projectxy.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().strftime('%H:%M:%S.%f')[:-3]} {msg}\n")
+    except Exception:
+        pass

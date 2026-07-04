@@ -1,0 +1,216 @@
+// Control panel — chat history (sessions sidebar) + configuration + controls.
+// Owns its own WebSocket to the core (the core broadcasts to every client).
+
+const WS_URL = 'ws://127.0.0.1:8765';
+const $ = (id) => document.getElementById(id);
+
+let ws = null;
+let agentState = 'off';   // off | listening | active | paused
+let listening = false;    // open-mic session on/off (from 'recording')
+let speaking = false;     // TTS playing
+let confirmId = null;
+let curAssistant = null;
+
+// sessions
+let sessionsList = [];     // [{id, title, last_ts, started_at, count}]
+let activeId = null;       // the live conversation's session id (null = none yet)
+let viewing = null;        // if set, we're read-only viewing a PAST session id
+
+// ---- websocket ----
+function connect() {
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => {
+    $('conn').textContent = 'online'; $('conn').className = 'conn on';
+    send({ type: 'get_history' });          // belt-and-suspenders: don't rely on connect race
+    send({ type: 'get_config' });
+    send({ type: 'list_sessions' });
+  };
+  ws.onclose = () => { $('conn').textContent = 'offline'; $('conn').className = 'conn off'; setTimeout(connect, 1000); };
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+}
+function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
+
+function handle(m) {
+  switch (m.type) {
+    case 'state': agentState = m.state; updateUI(); break;
+    case 'recording': listening = m.on; updateUI(); break;
+    case 'speaking': speaking = m.on; updateUI(); break;
+    case 'capabilities': renderCaps(m); break;
+    case 'config': fillConfig(m); break;
+    case 'sessions': sessionsList = m.list || []; activeId = (m.active ?? null); renderSessions(); break;
+    case 'orb': $('orbdesign').value = m.value || 'plasma'; break;
+    case 'history':                            // the live/current session's turns
+      viewing = null; hideBanner(); renderTurns(m.turns || []); renderSessions(); break;
+    case 'session_detail':                     // a past session, read-only view
+      viewing = m.id; renderTurns(m.turns || []); showBanner(); renderSessions(); break;
+    case 'transcript': addMsg(m.role, m.text); break;
+    case 'assistant_delta': appendAssistant(m.text); break;
+    case 'answer': finalizeAssistant(m.text); break;
+    case 'action': addSystem(`${m.status}: ${m.desc}`, m.status); break;
+    case 'confirm_request': onConfirm(m); break;
+  }
+}
+
+// ---- state → UI ----
+function updateUI() {
+  const pill = $('statepill');
+  let label = 'Idle', cls = 'idle';
+  if (speaking) { label = 'Speaking'; cls = 'speaking'; }
+  else if (agentState === 'active') { label = 'Thinking'; cls = 'thinking'; }
+  else if (listening) { label = 'Listening'; cls = 'listening'; }
+  else if (agentState === 'paused') { label = 'Paused'; cls = 'paused'; }
+  pill.textContent = label; pill.className = 'statepill ' + cls;
+
+  const lb = $('listen');
+  lb.textContent = listening ? '🎙  Stop listening' : '🎙  Start listening';
+  lb.classList.toggle('on', listening);
+
+  $('interrupt').disabled = !(speaking || agentState === 'active');
+}
+
+// ---- chat rendering ----
+const chat = () => $('chat');
+const scroll = () => { chat().scrollTop = chat().scrollHeight; };
+function refreshEmpty() { $('empty').classList.toggle('hidden', chat().children.length > 0); }
+
+// A message bubble = text span + a hover "copy" button (FR-12). curAssistant
+// points at the SPAN so streamed deltas append without clobbering the button.
+function makeMsg(role, text) {
+  const d = document.createElement('div'); d.className = 'msg ' + role;
+  const s = document.createElement('span'); s.className = 'msg-text'; s.textContent = text;
+  d.appendChild(s);
+  const b = document.createElement('button'); b.className = 'copy'; b.title = 'Copy'; b.textContent = '⧉';
+  b.onclick = (ev) => {
+    ev.stopPropagation();
+    window.overlay.copyText(s.textContent);
+    b.textContent = '✓'; b.classList.add('did');
+    setTimeout(() => { b.textContent = '⧉'; b.classList.remove('did'); }, 900);
+  };
+  d.appendChild(b);
+  return { d, s };
+}
+
+// live message helpers — no-op while viewing a past session (that turn is still
+// saved server-side to the live session; we just don't disturb the read-only view).
+function addMsg(role, text) {
+  if (viewing !== null) return;
+  if (role === 'user') curAssistant = null;
+  const { d, s } = makeMsg(role, text);
+  chat().appendChild(d);
+  if (role === 'assistant') curAssistant = s;
+  refreshEmpty(); scroll();
+}
+function appendAssistant(t) { if (viewing !== null) return; if (!curAssistant) addMsg('assistant', ''); curAssistant.textContent += t; refreshEmpty(); scroll(); }
+function finalizeAssistant(t) { if (viewing !== null) return; if (curAssistant && !curAssistant.textContent.trim() && t) curAssistant.textContent = t; curAssistant = null; }
+function addSystem(text, kind) {
+  if (viewing !== null) return;
+  const d = document.createElement('div'); d.className = 'msg system ' + (kind || ''); d.textContent = text;
+  chat().appendChild(d); refreshEmpty(); scroll();
+}
+function renderTurns(turns) {
+  chat().innerHTML = ''; curAssistant = null;
+  for (const t of turns) chat().appendChild(makeMsg(t.role, t.text).d);
+  refreshEmpty(); scroll();
+}
+
+// ---- sessions sidebar ----
+function fmtTime(sec) {
+  if (!sec) return '';
+  const d = new Date(sec * 1000), now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return hm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'Yesterday';
+  const opts = d.getFullYear() === now.getFullYear()
+    ? { month: 'short', day: 'numeric' }
+    : { month: 'short', day: 'numeric', year: 'numeric' };
+  return d.toLocaleDateString([], opts);
+}
+function renderSessions() {
+  const box = $('sessions'); box.innerHTML = '';
+  const q = ($('search').value || '').toLowerCase().trim();
+  const list = sessionsList.filter((s) => !q || (s.title || '').toLowerCase().includes(q));
+  const shown = (viewing === null) ? activeId : viewing;   // which one is on screen now
+  if (!list.length) {
+    const e = document.createElement('div'); e.className = 'sessions-empty';
+    e.textContent = q ? 'No matches.' : 'No conversations yet.\nStart talking and they’ll appear here.';
+    box.appendChild(e); return;
+  }
+  for (const s of list) {
+    const d = document.createElement('div');
+    d.className = 'sess' + (s.id === shown ? ' active' : '');
+    const t = document.createElement('div'); t.className = 'sess-title'; t.textContent = s.title; d.appendChild(t);
+    const mt = document.createElement('div'); mt.className = 'sess-meta';
+    mt.textContent = `${fmtTime(s.last_ts)} · ${s.count} msg`; d.appendChild(mt);
+    const del = document.createElement('button'); del.className = 'sess-del'; del.textContent = '✕'; del.title = 'Delete';
+    del.onclick = (ev) => { ev.stopPropagation(); if (confirm('Delete this conversation permanently?')) send({ type: 'delete_session', id: s.id }); };
+    d.appendChild(del);
+    d.onclick = () => openSession(s.id);
+    box.appendChild(d);
+  }
+}
+function openSession(id) {
+  if (id === activeId) { send({ type: 'get_history' }); }   // back to the live one
+  else { send({ type: 'get_session', id }); }               // view a past one (read-only)
+}
+function showBanner() { $('viewbanner').classList.remove('hidden'); }
+function hideBanner() { $('viewbanner').classList.add('hidden'); }
+
+// ---- config / capabilities ----
+function fillConfig(m) {
+  if (document.activeElement !== $('model')) $('model').value = m.model || '';
+  if (document.activeElement !== $('vmodel')) $('vmodel').value = m.vision_model || '';
+  $('effort').value = m.effort || 'low';
+  $('shadow').checked = !!m.shadow;
+  $('actions').checked = !!m.actions;
+}
+function renderCaps(m) {
+  const items = [['mic', m.mic], ['stt', m.stt], ['voice', m.tts], ['brain', m.brain], ['vision', m.vision_helper]];
+  $('caps').innerHTML = items.map(([k, v]) => `<span class="cap ${v ? 'on' : 'off'}">${k}</span>`).join('');
+}
+
+// ---- confirm ----
+function onConfirm(m) {
+  confirmId = m.id; $('confirm-q').textContent = m.question;
+  $('confirm').classList.toggle('danger', !!m.danger);
+  $('confirm').classList.remove('hidden');
+  window.overlay.showApp();
+}
+function answerConfirm(allow) {
+  if (confirmId == null) return;
+  send({ type: 'confirm_response', id: confirmId, allow });
+  confirmId = null; $('confirm').classList.add('hidden');
+}
+
+// ---- controls ----
+$('listen').onclick = () => send({ type: 'listen_toggle' });   // Start/Stop listening (reflects state)
+$('interrupt').onclick = () => send({ type: 'kill' });          // stop current speech/turn
+$('clear').onclick = () => send({ type: 'clear_history' });     // "New chat" — starts a fresh session
+$('newchat').onclick = () => send({ type: 'clear_history' });
+$('gear').onclick = () => $('settings').classList.toggle('hidden');
+$('sidetoggle').onclick = () => $('sidebar').classList.toggle('collapsed');
+$('bg').onclick = () => window.overlay.hideOverlay();                       // run in background
+$('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
+window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
+$('orbdesign').onchange = () => send({ type: 'set_orb', value: $('orbdesign').value });   // switch orb style
+let orbShown = true;
+$('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
+function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Show orb'; }
+window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
+$('search').oninput = () => renderSessions();
+$('resume').onclick = () => { if (viewing !== null) send({ type: 'resume_session', id: viewing }); };
+$('closeview').onclick = () => send({ type: 'get_history' });
+$('confirm-allow').onclick = () => answerConfirm(true);
+$('confirm-deny').onclick = () => answerConfirm(false);
+$('effort').onchange = () => send({ type: 'set_effort', value: $('effort').value });
+$('shadow').onchange = () => send({ type: 'set_shadow', on: $('shadow').checked });
+$('actions').onchange = () => send({ type: 'set_actions', on: $('actions').checked });
+document.querySelectorAll('[data-set]').forEach((b) => {
+  b.onclick = () => {
+    if (b.dataset.set === 'model') send({ type: 'set_model', value: $('model').value.trim() });
+    else if (b.dataset.set === 'vmodel') send({ type: 'set_vision_model', value: $('vmodel').value.trim() });
+  };
+});
+
+connect();
+updateUI();

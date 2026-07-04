@@ -1,0 +1,18 @@
+// Bridge for both windows (orb + app).
+const { contextBridge, ipcRenderer, clipboard } = require('electron');
+
+contextBridge.exposeInMainWorld('overlay', {
+  copyText: (text) => clipboard.writeText(String(text ?? '')),           // app: copy a chat message
+  onHotkey: (cb) => ipcRenderer.on('hotkey', (_e, name) => cb(name)),   // orb
+  setClickThrough: (through) => ipcRenderer.send('set-click-through', through), // orb
+  toggleApp: () => ipcRenderer.send('toggle-app'),
+  showApp: () => ipcRenderer.send('show-app'),
+  hideApp: () => ipcRenderer.send('hide-app'),
+  hideOverlay: () => ipcRenderer.send('hide-overlay'),   // app: run in background
+  showOverlay: () => ipcRenderer.send('show-overlay'),
+  setOrbVisible: (v) => ipcRenderer.send('set-orb-visible', v),           // app: show/hide the orb
+  onOrbVisible: (cb) => ipcRenderer.on('orb-visible', (_e, v) => cb(v)),
+  turnOff: () => ipcRenderer.send('turn-off'),           // app: quit Electron (after WS shutdown)
+  onCoreShutdown: (cb) => ipcRenderer.on('core-shutdown', () => cb()),
+  quit: () => ipcRenderer.send('quit'),
+});
