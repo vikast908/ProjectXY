@@ -160,6 +160,11 @@ async def read_page() -> str:
         pass
     data = await _page.evaluate(_READ_JS)
     els = data.get("elements", [])
+    if str(data.get("url", "")).startswith("about:blank") and not els:
+        return ("[the automation browser has no page loaded (about:blank), and it is SEPARATE from "
+                "the window on the user's screen. Do NOT guess a URL from what's on screen. To control "
+                "a video already playing on screen, use media keys (press_keys 'playpause'); to browse "
+                "yourself, browser_open a URL first.]")
     lines = [f"#{e['idx']} <{e['tag']}{('/' + e['type']) if e['type'] else ''}"
              f"{(' role=' + e['role']) if e['role'] else ''}> {e['text']}" for e in els]
     out = f"Tab: {data.get('title', '')}  —  {data.get('url', '')}\n\n"
@@ -187,15 +192,32 @@ async def type_text(index, text) -> str:
     if _page is None or _page.is_closed():
         return "[no active tab]"
     loc = _page.locator(f'[data-xy="{int(index)}"]')
+    typed = str(text)
     try:
-        await loc.fill(str(text), timeout=6000)          # inputs/textareas
+        await loc.fill(typed, timeout=6000)              # inputs/textareas
     except Exception:
         try:
             await loc.click(timeout=6000)                 # contenteditable (e.g. rich bodies)
-            await _page.keyboard.type(str(text))
+            await _page.keyboard.type(typed)
         except Exception as e:
             return f"[could not type into #{index}: {type(e).__name__} — re-read the page]"
-    return f"typed into #{index}: {str(text)[:50]}"
+    # Post-condition: read the field back so the model gets ground truth, not a hopeful
+    # "done" (the turn-11 bug: claimed success while the composer stayed empty).
+    got = ""
+    try:
+        got = await loc.input_value(timeout=1500)
+    except Exception:
+        try:
+            got = (await loc.inner_text(timeout=1500)) or ""
+        except Exception:
+            got = ""
+    probe = typed.strip()[:40]
+    if got and (probe in got or got.strip()[:40] in typed):
+        return f"typed into #{index}: {typed[:50]} (verified — the field now contains the text)"
+    if got:
+        return (f"[typed into #{index} but the field shows {got[:60]!r} — the text did NOT land as "
+                f"expected; re-run browser_read and retry (maybe a different element/composer)]")
+    return f"typed into #{index}: {typed[:50]} (could not read the field back to confirm — verify with browser_read)"
 
 
 _KEYMAP = {"ctrl": "Control", "control": "Control", "alt": "Alt", "shift": "Shift",

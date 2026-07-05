@@ -5,6 +5,25 @@ from __future__ import annotations
 from core import config
 
 _model = None
+_extra_terms = ""     # learned proper-noun / mishear corrections, appended to the decode prompt
+
+
+def append_terms(terms: str) -> None:
+    """Bias future decodes toward these words (learned from mishear corrections, item 15).
+    Merged unique, capped; safe to call repeatedly."""
+    global _extra_terms
+    have = {w.lower() for w in _extra_terms.replace(",", " ").split()}
+    add = [w.strip() for w in str(terms).replace("\n", ",").split(",")
+           if w.strip() and w.strip().lower() not in have]
+    if not add:
+        return
+    merged = ([_extra_terms] if _extra_terms else []) + add
+    _extra_terms = ", ".join(", ".join(merged).split(", ")[-40:])   # cap ~40 terms
+
+
+def _effective_prompt() -> str:
+    return (config.STT_INITIAL_PROMPT + " Also: " + _extra_terms) if _extra_terms \
+        else config.STT_INITIAL_PROMPT
 
 
 def available() -> bool:
@@ -45,7 +64,7 @@ def transcribe(samples) -> str:
             samples, language="en", vad_filter=False,
             beam_size=config.STT_BEAM_SIZE, best_of=config.STT_BEAM_SIZE,
             condition_on_previous_text=False, temperature=0.0,
-            initial_prompt=config.STT_INITIAL_PROMPT,
+            initial_prompt=_effective_prompt(),
             no_speech_threshold=0.6, log_prob_threshold=-1.0, compression_ratio_threshold=2.4,
         )
         text = " ".join(seg.text for seg in segments).strip()

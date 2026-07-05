@@ -10,6 +10,7 @@ let listening = false;    // open-mic session on/off (from 'recording')
 let speaking = false;     // TTS playing
 let confirmId = null;
 let curAssistant = null;
+let saved = { model: '', vmodel: '' };   // last server-confirmed model values (for unsaved-edit UI)
 
 // sessions
 let sessionsList = [];     // [{id, title, last_ts, started_at, count}]
@@ -64,7 +65,7 @@ function updateUI() {
   pill.textContent = label; pill.className = 'statepill ' + cls;
 
   const lb = $('listen');
-  lb.textContent = listening ? '🎙  Stop listening' : '🎙  Start listening';
+  $('listen-label').textContent = listening ? 'Stop listening' : 'Start listening';
   lb.classList.toggle('on', listening);
 
   $('interrupt').disabled = !(speaking || agentState === 'active');
@@ -185,12 +186,31 @@ function renderMemory(m) {
 }
 
 // ---- config / capabilities ----
+// Model fields save on an explicit "Set" click, so surface unsaved edits: while
+// the input differs from the last server-confirmed value, the Set button lights
+// up as a live CTA; clicking it flashes "Saved ✓".
+const setBtnFor = (key) => document.querySelector(`[data-set="${key}"]`);
+const inputFor = (key) => (key === 'model' ? $('model') : $('vmodel'));
+function refreshDirty(key) {
+  const dirty = inputFor(key).value.trim() !== saved[key];
+  inputFor(key).classList.toggle('dirty', dirty);
+  setBtnFor(key).classList.toggle('dirty', dirty);
+}
+function flashSaved(key) {
+  const b = setBtnFor(key); b.classList.remove('dirty'); b.classList.add('saved');
+  const prev = b.textContent; b.textContent = 'Saved ✓';
+  setTimeout(() => { b.textContent = prev; b.classList.remove('saved'); }, 1200);
+}
 function fillConfig(m) {
-  if (document.activeElement !== $('model')) $('model').value = m.model || '';
-  if (document.activeElement !== $('vmodel')) $('vmodel').value = m.vision_model || '';
+  saved.model = m.model || '';
+  saved.vmodel = m.vision_model || '';
+  if (document.activeElement !== $('model')) $('model').value = saved.model;
+  if (document.activeElement !== $('vmodel')) $('vmodel').value = saved.vmodel;
   $('effort').value = m.effort || 'low';
   $('shadow').checked = !!m.shadow;
   $('actions').checked = !!m.actions;
+  $('hermes').checked = !!m.hermes;
+  refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
   const items = [['mic', m.mic], ['stt', m.stt], ['voice', m.tts], ['brain', m.brain], ['vision', m.vision_helper]];
@@ -234,11 +254,23 @@ $('confirm-allow').onclick = () => answerConfirm(true);
 $('confirm-deny').onclick = () => answerConfirm(false);
 $('effort').onchange = () => send({ type: 'set_effort', value: $('effort').value });
 $('shadow').onchange = () => send({ type: 'set_shadow', on: $('shadow').checked });
-$('actions').onchange = () => send({ type: 'set_actions', on: $('actions').checked });
+$('actions').onchange = () => {
+  // High-consequence toggle — confirm before granting mouse/keyboard/run control.
+  if ($('actions').checked &&
+      !confirm('Enable desktop control?\n\nJarvis will be able to move your mouse, type, and run commands on this computer.')) {
+    $('actions').checked = false; return;
+  }
+  send({ type: 'set_actions', on: $('actions').checked });
+};
+$('hermes').onchange = () => send({ type: 'set_hermes', on: $('hermes').checked });
+$('model').oninput = () => refreshDirty('model');
+$('vmodel').oninput = () => refreshDirty('vmodel');
 document.querySelectorAll('[data-set]').forEach((b) => {
   b.onclick = () => {
-    if (b.dataset.set === 'model') send({ type: 'set_model', value: $('model').value.trim() });
-    else if (b.dataset.set === 'vmodel') send({ type: 'set_vision_model', value: $('vmodel').value.trim() });
+    const key = b.dataset.set;
+    const val = inputFor(key).value.trim();
+    send({ type: key === 'model' ? 'set_model' : 'set_vision_model', value: val });
+    saved[key] = val; refreshDirty(key); flashSaved(key);
   };
 });
 

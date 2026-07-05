@@ -409,9 +409,14 @@ async def _dispatch(app, name: str, args: dict) -> dict:
             text += "\n\nVisual description:\n" + desc
         if cap.get("browser"):
             text = ("NOTE: the focused window is a web browser — this element list is only the "
-                    "browser's frame (tabs/buttons), NOT the page content. To see or act on the "
-                    "page, use browser_read / browser_click / browser_type (never scroll + "
-                    "type_text here — keystrokes can hit the wrong app).\n\n") + text
+                    "browser's frame (tabs/buttons), NOT the page content. To read/act on the page "
+                    "use browser_read / browser_click / browser_type. BUT: (a) to simply play/pause/"
+                    "seek or change volume of a video ALREADY on screen, press the media key instead — "
+                    "press_keys 'playpause' (also 'volumeup'/'volumedown'/'nexttrack') controls the "
+                    "focused player directly in ONE step and works even here; (b) your browser_* tools "
+                    "may be attached to a SEPARATE automation browser, so if browser_read shows "
+                    "about:blank or a different page than what's on screen, do NOT guess a URL — use "
+                    "media keys for playback, or ask the user.\n\n") + text
         await app.emit_action(name, "done", "Looked at the screen")
         return {"text": text,
                 "image_b64": cap["image_b64"] if app.vision_enabled else None}

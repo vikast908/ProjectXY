@@ -84,6 +84,14 @@ class Store:
         scols = [r["name"] for r in self.conn.execute("PRAGMA table_info(sessions)")]
         if "summary" not in scols:
             self.conn.execute("ALTER TABLE sessions ADD COLUMN summary TEXT")
+        # M-plus: retrieval-key enrichment (keywords) + validity columns for
+        # UPDATE/supersede consolidation (Mem0/Graphiti-lite), all additive.
+        self._ensure_col("mem_facts", "keywords", "TEXT")
+        self._ensure_col("mem_facts", "valid_to", "REAL")          # NULL = current fact
+        self._ensure_col("mem_facts", "superseded_by", "INTEGER")  # id that replaced it
+        self._ensure_col("mem_lessons", "keywords", "TEXT")
+        self.conn.execute(                                          # small key/value store (profile, etc.)
+            "CREATE TABLE IF NOT EXISTS mem_kv (key TEXT PRIMARY KEY, value TEXT, ts REAL)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, id)")
         try:                                # FTS5 for episodic recall (graceful if unavailable)
             self.conn.execute(
@@ -94,6 +102,25 @@ class Store:
         self.conn.commit()
         self._migrate_orphans()
         self._backfill_fts()
+
+    def _ensure_col(self, table: str, col: str, decl: str) -> None:
+        cols = [r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")]
+        if col not in cols:
+            self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+    # --- key/value (synthesized profile, etc.) --------------------------
+    def kv_get(self, key: str) -> str:
+        with self._lock:
+            row = self.conn.execute("SELECT value FROM mem_kv WHERE key=?", (key,)).fetchone()
+        return (row["value"] or "") if row else ""
+
+    def kv_set(self, key: str, value: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO mem_kv(key, value, ts) VALUES (?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, ts=excluded.ts",
+                (key, value, time.time()))
+            self.conn.commit()
 
     def _migrate_orphans(self) -> None:
         """Fold any pre-sessions turns (session_id IS NULL) into one legacy session. Idempotent."""
@@ -206,8 +233,11 @@ class Store:
         with self._lock:
             try:
                 if self._fts:
+                    # ORDER BY rank => FTS5 bm25 relevance (best matches first), not
+                    # arbitrary rowid order. OR across tokens keeps recall broad.
                     rows = self.conn.execute(
-                        "SELECT session_id, text FROM turns_fts WHERE turns_fts MATCH ? LIMIT ?",
+                        "SELECT session_id, text FROM turns_fts WHERE turns_fts MATCH ? "
+                        "ORDER BY rank LIMIT ?",
                         (" OR ".join(toks), limit)).fetchall()
                 else:
                     like = "%" + max(toks, key=len) + "%"
@@ -220,32 +250,82 @@ class Store:
 
     # --- facts (semantic) ----------------------------------------------
     def add_fact(self, kind: str, text: str, weight: float = 1.0,
-                 source_session: Optional[int] = None) -> int:
+                 source_session: Optional[int] = None, keywords: str = "") -> int:
         text = (text or "").strip()
         if not text:
             return -1
         with self._lock:
             existing = self.conn.execute(
-                "SELECT id, text FROM mem_facts WHERE kind=?", (kind,)).fetchall()
-            for r in existing:                       # dedup near-identical facts
+                "SELECT id, text FROM mem_facts WHERE kind=? AND valid_to IS NULL", (kind,)).fetchall()
+            for r in existing:                       # cheap near-identical dedup; semantic
                 if difflib.SequenceMatcher(None, text.lower(), r["text"].lower()).ratio() >= _DEDUP_RATIO:
-                    return r["id"]
+                    return r["id"]                   # merge/contradiction handled by mind.reflect (LLM)
             cur = self.conn.execute(
-                "INSERT INTO mem_facts(ts, kind, text, weight, source_session) VALUES (?,?,?,?,?)",
-                (time.time(), kind, text[:400], weight, source_session))
-            self.conn.execute(
+                "INSERT INTO mem_facts(ts, kind, text, weight, source_session, keywords) VALUES (?,?,?,?,?,?)",
+                (time.time(), kind, text[:400], weight, source_session, (keywords or "")[:300]))
+            self.conn.execute(                       # cap: keep current facts preferentially
                 "DELETE FROM mem_facts WHERE id NOT IN "
-                "(SELECT id FROM mem_facts ORDER BY weight DESC, id DESC LIMIT ?)",
+                "(SELECT id FROM mem_facts ORDER BY (valid_to IS NULL) DESC, weight DESC, id DESC LIMIT ?)",
                 (config.MEM_FACTS_MAX,))
             self.conn.commit()
             return cur.lastrowid
 
-    def get_facts(self, limit: int = 500) -> list[dict]:
+    def get_facts(self, limit: int = 500, include_superseded: bool = False) -> list[dict]:
+        where = "" if include_superseded else "WHERE valid_to IS NULL"
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, ts, kind, text, weight FROM mem_facts ORDER BY id DESC LIMIT ?",
-                (limit,)).fetchall()
+                f"SELECT id, ts, kind, text, weight, keywords FROM mem_facts {where} "
+                "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
+
+    def facts_like(self, kind: str, text: str, limit: int = 6) -> list[dict]:
+        """Current facts sharing tokens with `text` — the consolidation prefilter, so
+        the LLM only reconciles a candidate against its plausible neighbors (cheap)."""
+        toks = set(_tokens(text))
+        if not toks:
+            return []
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT id, kind, text, keywords FROM mem_facts WHERE valid_to IS NULL").fetchall()
+        scored = []
+        for r in rows:
+            ov = len(toks & set(_tokens(f"{r['text']} {r['keywords'] or ''}")))
+            if ov:
+                scored.append((ov + (1 if r["kind"] == kind else 0), dict(r)))
+        scored.sort(key=lambda x: -x[0])
+        return [d for _, d in scored[:limit]]
+
+    def update_fact(self, fact_id: int, text: Optional[str] = None,
+                    keywords: Optional[str] = None) -> None:
+        sets, vals = [], []
+        if text is not None:
+            sets.append("text=?"); vals.append(text.strip()[:400])
+        if keywords is not None:
+            sets.append("keywords=?"); vals.append((keywords or "")[:300])
+        if not sets:
+            return
+        sets.append("ts=?"); vals.append(time.time())
+        vals.append(fact_id)
+        with self._lock:
+            self.conn.execute(f"UPDATE mem_facts SET {', '.join(sets)} WHERE id=?", vals)
+            self.conn.commit()
+
+    def supersede_fact(self, old_id: int, kind: str, text: str, keywords: str = "",
+                       source_session: Optional[int] = None) -> int:
+        """Insert `text` as the current fact and mark `old_id` superseded (kept as history
+        for 'what changed'). Returns the new fact id."""
+        text = (text or "").strip()
+        if not text:
+            return -1
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO mem_facts(ts, kind, text, weight, source_session, keywords) VALUES (?,?,?,?,?,?)",
+                (time.time(), kind, text[:400], 1.0, source_session, (keywords or "")[:300]))
+            new_id = cur.lastrowid
+            self.conn.execute("UPDATE mem_facts SET valid_to=?, superseded_by=? WHERE id=?",
+                              (time.time(), new_id, old_id))
+            self.conn.commit()
+            return new_id
 
     def delete_fact(self, fact_id: int) -> None:
         with self._lock:
@@ -254,7 +334,7 @@ class Store:
 
     # --- lessons (task/action corrections) -----------------------------
     def add_lesson(self, mistake: str, correction: str, context: str = "", tool: str = "",
-                   source_session: Optional[int] = None) -> int:
+                   source_session: Optional[int] = None, keywords: str = "") -> int:
         mistake, correction = (mistake or "").strip(), (correction or "").strip()
         if not mistake or not correction:
             return -1
@@ -268,9 +348,10 @@ class Store:
                     self.conn.commit()
                     return r["id"]
             cur = self.conn.execute(
-                "INSERT INTO mem_lessons(ts, context, mistake, correction, tool, source_session)"
-                " VALUES (?,?,?,?,?,?)",
-                (time.time(), context[:300], mistake[:400], correction[:400], tool, source_session))
+                "INSERT INTO mem_lessons(ts, context, mistake, correction, tool, source_session, keywords)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (time.time(), context[:300], mistake[:400], correction[:400], tool, source_session,
+                 (keywords or "")[:300]))
             self.conn.execute(
                 "DELETE FROM mem_lessons WHERE id NOT IN "
                 "(SELECT id FROM mem_lessons ORDER BY hits DESC, id DESC LIMIT ?)",
@@ -281,7 +362,7 @@ class Store:
     def get_lessons(self, limit: int = 500) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, ts, context, mistake, correction, tool, hits FROM mem_lessons "
+                "SELECT id, ts, context, mistake, correction, tool, hits, keywords FROM mem_lessons "
                 "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 

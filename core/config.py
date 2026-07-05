@@ -87,6 +87,35 @@ MEM_FACTS_MAX = int(os.environ.get("PROJECTXY_MEM_FACTS_MAX", "200"))
 MEM_LESSONS_MAX = int(os.environ.get("PROJECTXY_MEM_LESSONS_MAX", "200"))
 MEM_INJECT_FACTS = 8         # top facts injected into a turn's context
 MEM_INJECT_LESSONS = 6       # top lessons injected into a turn's context
+# Periodic background consolidation ("dreaming"): summarize idle sessions + re-synthesize
+# the user profile. 0 disables. Kept long so it's cheap and never competes with a turn.
+MEM_DREAM_MINUTES = int(os.environ.get("PROJECTXY_MEM_DREAM_MIN", "20"))
+
+# --- Hermes brain (prototype: drive Hermes Agent over ACP instead of the local loop) ---
+# ProjectXY becomes a thin voice/overlay client; Hermes owns model+tools+memory+skills.
+HERMES_MODE = os.environ.get("PROJECTXY_HERMES", "0") == "1"     # default OFF → local Brain unchanged
+HERMES_ACP_CMD = os.environ.get(
+    "PROJECTXY_HERMES_CMD",
+    os.path.expandvars(r"%LOCALAPPDATA%\hermes\hermes-agent\venv\Scripts\hermes.exe"))
+HERMES_ACP_CWD = os.environ.get("PROJECTXY_HERMES_CWD", str(Path.home()))
+# Safety: deny Hermes's tool-permission requests by default (no unattended action from a
+# misheard command). Flip to 1 to auto-approve while watching (design §9 confirm is the real fix).
+HERMES_AUTO_APPROVE = os.environ.get("PROJECTXY_HERMES_AUTO_APPROVE", "0") == "1"
+# MCP servers handed to Hermes at session/new. When PROJECTXY_HERMES_ACTUATORS=1, expose
+# ProjectXY's Windows actuators (core.mcp_actuators) so the Hermes brain can call our
+# actions (capture_screen / press_media_key / etc.) alongside its own — the "keep our
+# extras, one brain" seam. Off by default so the voice path stays minimal until validated.
+HERMES_MCP_SERVERS: list = []
+if os.environ.get("PROJECTXY_HERMES_ACTUATORS", "0") == "1":
+    HERMES_MCP_SERVERS = [{
+        "name": "projectxy",
+        "command": str(ROOT / ".venv312" / "Scripts" / "python.exe"),
+        # Embed the repo on sys.path so Hermes can spawn it from ANY cwd (the ACP session
+        # cwd is the user's home, where `-m core.mcp_actuators` wouldn't resolve).
+        "args": ["-c", f"import sys; sys.path.insert(0, r'{ROOT}'); "
+                        "from core.mcp_actuators import main; main()"],
+        "env": [],
+    }]
 
 # --- wake word (phase 3) — openWakeWord (open source, local, no key) ---
 WAKE_MODEL = os.environ.get("PROJECTXY_WAKE_MODEL", "hey_jarvis")

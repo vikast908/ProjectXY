@@ -4,15 +4,26 @@ stops calling tools."""
 from __future__ import annotations
 
 import asyncio
+import json
 
 from core import config, trace
 from core.actions.permissions import KillSignal
+from core.audio import tts
 from core.brain import skills
 from core.brain.client import make_client, stream_round
 from core.brain.tools import dispatch, get_schemas
 from core.memory import mind
+from core.perception import uia
 
 MAX_ROUNDS = 12
+RECITE_AFTER = 4        # from this round on, re-state the goal each round (Manus recitation)
+FAIL_BUDGET = 4         # give up honestly after this many failed actions in a turn (don't grind to MAX_ROUNDS)
+
+# For enforced post-condition verification: which tools change the world vs. observe it.
+_VERIFY_TOOLS = {"capture_screen", "browser_read"}
+_MUTATING_TOOLS = {"click_element", "click_target", "click_at", "type_text", "press_keys",
+                   "scroll", "open_app", "run_shell",
+                   "browser_click", "browser_type", "browser_key", "browser_open"}
 
 
 class Brain:
@@ -30,17 +41,46 @@ class Brain:
         app.active_memory_block = mind.recall_block(app.memory, user_text) if app.memory_on else ""
         app._turn_outcomes = []
         app._turn_tools = []
+        app._turn_reminders = set()   # action-time lessons already injected this turn (no repeats)
+        app._turn_failed_sigs = set() # (tool,args) that already failed this turn — never repeat them
         if app.active_memory_block:
             trace.event("memory_recall", chars=len(app.active_memory_block))
+
+        # Entry routing (item 12): if a browser is already in front, steer straight to the
+        # browser tools; and if the previous turn drove the browser, stay in browser context
+        # from the start so desktop input can't leak into the page (the turn-11 bug).
+        steer = ""
+        if app.enable_actions:
+            try:
+                fg_browser = uia.foreground_is_browser()
+            except Exception:
+                fg_browser = False
+            if fg_browser:
+                steer = ("A web browser is in the foreground. To see or act on the page use "
+                         "browser_read / browser_click / browser_type — capture_screen only shows "
+                         "the browser's frame, not the page content.")
+                if getattr(app, "_last_turn_used_browser", False):
+                    app._browser_active_turn = True
+
         tools = get_schemas(app.enable_actions)
         final_text = ""
-        had_failure = False   # a failed tool → think harder on subsequent rounds
+        had_failure = False       # a failed tool → think harder on subsequent rounds
+        mutated_unverified = False # a world-changing action happened with no observation since
+        forced_verify = False     # we've already forced one verify this turn (don't loop on it)
+        fail_count = 0            # total failed actions this turn → early bail (item: anti-loop)
 
         for i in range(MAX_ROUNDS):
             if app.kill_event.is_set():
                 raise KillSignal()
 
             messages = app.build_messages()
+            if steer:
+                messages.append({"role": "system", "content": steer})
+            if i >= RECITE_AFTER:      # recitation: keep the goal in recent attention (anti-drift)
+                messages.append({"role": "system", "content":
+                    f"(You are several steps in.) The user's request was: \"{user_text}\". "
+                    "State in one clause what remains, then take the single next action and verify "
+                    "it. Do not repeat a step that already failed."})
             # Adaptive effort: stay at the snappy base tier while things work; escalate
             # only when a tool failed or the task is dragging (round >= 5) — deep
             # reasoning costs ~2s/round, so the happy path shouldn't pay it.
@@ -61,6 +101,17 @@ class Brain:
                 final_text = result.text
 
             if not result.tool_calls:
+                # Enforced post-condition (item 11): don't let the model declare success right
+                # after a world-changing action without confirming it worked.
+                if mutated_unverified and not forced_verify:
+                    forced_verify = True
+                    trace.event("verify_forced")
+                    app.history.append({"role": "system", "content":
+                        "Before you finish: you performed an action but haven't confirmed the "
+                        "result. Call capture_screen (or browser_read for a web page) to verify it "
+                        "actually worked, then either confirm truthfully or fix it. Never claim "
+                        "success you haven't observed."})
+                    continue
                 await app.finish_speaking()
                 return final_text
 
@@ -73,19 +124,63 @@ class Brain:
                 if app.kill_event.is_set():
                     raise KillSignal()
                 config.dlog(f"dispatch {tc.name} args={tc.args}")
-                out = await dispatch(app, tc.name, tc.args)
+                sig = f"{tc.name}:{json.dumps(tc.args, sort_keys=True, ensure_ascii=False)}"
+                if sig in app._turn_failed_sigs:
+                    # Don't re-run a call that already failed identically this turn (the
+                    # "click #12 twice" loop). Force a different approach.
+                    out = {"text": f"[you already tried {tc.name} with these exact arguments and it "
+                                   f"failed — do NOT repeat it. Re-read first (indices change), use a "
+                                   f"different tool (e.g. a media key for playback), or stop and ask]"}
+                    trace.event("repeat_blocked", tool=tc.name)
+                else:
+                    out = await dispatch(app, tc.name, tc.args)
                 config.dlog(f"dispatch {tc.name} -> {len(out['text'])}c")
                 ok = not out["text"].startswith("[")   # markers ([ERROR/[DENIED/[blocked/[could not…) = failure
                 if not ok:
                     had_failure = True
+                    fail_count += 1
+                    app._turn_failed_sigs.add(sig)     # never repeat this exact failed call
+                if tc.name in _VERIFY_TOOLS:
+                    mutated_unverified = False          # observed the world → verified
+                elif tc.name in _MUTATING_TOOLS:
+                    mutated_unverified = True           # changed the world → owe a verification
                 app._turn_outcomes.append({"tool": tc.name, "ok": ok, "result": out["text"]})
                 app._turn_tools.append(tc.name)
-                app.history_add_tool_result(tc.id, out["text"], out.get("image_b64"))
+                # Inject a relevant past lesson right when acting with this tool (design §12).
+                # Appended AFTER the real result so the failure marker check above is unaffected.
+                model_text = out["text"]
+                if app.memory_on:
+                    reminder = mind.lessons_for_action(app.memory, tc.name, str(tc.args))
+                    if reminder and reminder not in app._turn_reminders:
+                        app._turn_reminders.add(reminder)
+                        trace.event("lesson_injected", tool=tc.name)
+                        model_text = f"{model_text}\n\n[{reminder}]"
+                app.history_add_tool_result(tc.id, model_text, out.get("image_b64"))
 
             app.prune_history()  # drop stale screenshots (design §4)
 
+            # Give up honestly instead of grinding to MAX_ROUNDS once clearly stuck.
+            if fail_count >= FAIL_BUDGET:
+                await app.finish_speaking()
+                trace.event("stuck_bail", fails=fail_count)
+                app._turn_outcomes.append({"tool": "-", "ok": False,
+                                           "result": "[stuck: too many failed actions this turn]"})
+                addendum = ("I'm stuck — that approach isn't working. Want to guide me, or should I "
+                            "try a different way?")
+                if not app.kill_event.is_set():
+                    tts.speak(addendum)
+                return (final_text + " " if final_text else "") + addendum
+
+        # Ran out of rounds (item 13): be honest instead of returning stale narration, and
+        # record a synthetic failure so the learning loop writes a "plan tighter" lesson.
         await app.finish_speaking()
-        return final_text
+        trace.event("max_rounds", tools=list(app._turn_tools))
+        app._turn_outcomes.append({"tool": "-", "ok": False,
+                                   "result": "[max_rounds: task not completed within the step budget]"})
+        addendum = "I couldn't fully finish that within my step budget — want me to keep going?"
+        if not app.kill_event.is_set():
+            tts.speak(addendum)
+        return (final_text + " " if final_text else "") + addendum
 
     def _on_delta(self, text: str) -> None:
         # Called from the worker thread running stream_round; hop to the loop.

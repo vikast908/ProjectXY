@@ -16,17 +16,51 @@ _INTERESTING = {
 }
 
 
+_BROWSER_EXES = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe",
+                 "opera.exe", "vivaldi.exe", "chromium.exe", "arc.exe"}
+_BROWSER_TITLES = ("google chrome", "microsoft edge", "mozilla firefox", "chromium")
+
+
+def _foreground_process() -> str:
+    """Basename (lower) of the foreground window's process — the reliable browser signal
+    (window titles are spoofable/localized). '' if it can't be determined."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        h = kernel32.OpenProcess(0x1000, False, pid.value)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            size = wintypes.DWORD(260)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return buf.value.rsplit("\\", 1)[-1].lower()
+        finally:
+            kernel32.CloseHandle(h)
+    except Exception:
+        pass
+    return ""
+
+
 def foreground_is_browser() -> bool:
     """True if the focused window is a web browser — its page content is NOT in the UIA
-    tree, so callers should steer to the browser tools instead of screen-clicking."""
+    tree, so callers must steer to the browser tools instead of screen-clicking. Checks the
+    process name first (reliable), then the window title as a fallback."""
+    if _foreground_process() in _BROWSER_EXES:
+        return True
     try:
         import uiautomation as auto
         root = auto.GetForegroundControl()
         if not root:
             return False
         name = (root.Name or "").lower()
-        return any(b in name for b in
-                   ("google chrome", "microsoft edge", "mozilla firefox", "chromium"))
+        return any(b in name for b in _BROWSER_TITLES)
     except Exception:
         return False
 

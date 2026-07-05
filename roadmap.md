@@ -3,6 +3,31 @@
 Living list of things intentionally punted. Newest intent at top. See `design.md`
 §0 (as-built) and `plan.md` §4 (phases) for what's already shipped.
 
+## Task-reliability & memory upgrades — ✅ SHIPPED 2026-07-05 (Tiers 1–4; see design.md §0)
+
+From a code + trace + SOTA review (evidence: `data/trace.jsonl` LinkedIn turns 6–13; survey vs
+Mem0/Zep/Letta/Mastra/ReasoningBank/AWM). All 16 items across 4 tiers implemented, all local,
+unit-tested + live-verified (`scripts/passk.py`: chat pass^5 = 1.0; live recall 3/3; reflect fired
+27× in a test run). Shipped:
+
+- **Tier 1 (loop wiring):** learn from failed/canceled/empty turns; cross-turn correction detection;
+  summarize on shutdown; `ORDER BY rank` FTS recall; `showtrace.py` UTF-8 fix.
+- **Tier 2 (consolidation/injection):** Mem0-style ADD/UPDATE(supersede)/SKIP + `keywords`/`valid_to`/
+  `superseded_by` columns; retrieval-key enrichment; action-time lesson injection; periodic "dreaming"
+  (idle summaries + synthesized editable profile).
+- **Tier 3 (reliability):** enforced post-condition verify (+ `browser_type` value read-back);
+  browser entry-routing + continuation lock + process-name detection; recitation; honest MAX_ROUNDS;
+  skill lifecycle (auto-skills refine + embed proven tool sequence for replay-as-plan; description-based
+  routing); STT-correction memory.
+- **Tier 4:** `scripts/passk.py` pass^k consistency harness.
+
+**Still deferred (only if evidence demands):** hybrid **sqlite-vec** recall — add lexical+dense fusion
+only when traces show paraphrase misses (lexical stays a co-equal channel; every 2026 leader fuses).
+True deterministic replay-**bypass** (execute a saved workflow without the LLM) — risky on a live
+desktop; needs robust divergence detection; replay-**as-plan** ships now. Per-item memory
+write-approval (today: global toggle + delete-from-panel). **Not worth it locally:** temporal knowledge
+graphs, embeddings-first retrieval, multi-agent (~15× tokens), RL fine-tuning.
+
 ## Near-term
 
 - **Email — Gmail in browser** *(deferred 2026-07-04 by request; foundation is ready).*

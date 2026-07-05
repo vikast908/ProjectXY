@@ -32,7 +32,9 @@ class App:
         self.sm = StateMachine(on_change=self._on_state_change)
 
         self.memory = Store()
-        self.brain = None                 # lazy — created in run() if key present
+        self._load_stt_terms()            # bias STT toward learned mishear corrections (item 15)
+        self.brain = None                 # lazy — created in run() if key present (local loop)
+        self.hermes = None                # Hermes ACP brain (prototype); created in run()
         self.recorder = mic.Recorder()
 
         # conversation session (ChatGPT-style). None => a fresh session is created
@@ -41,6 +43,7 @@ class App:
         _ui = self._load_ui()
         self.orb_design = _ui.get("orb", "plasma")                      # persisted overlay orb style
         self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
+        self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
 
         # agent context
         self.history: list[dict] = []     # OpenAI-format messages (system added separately)
@@ -51,6 +54,7 @@ class App:
         self.last_elements: dict = {}
         self.last_ocr_boxes: list = []    # OCR text boxes (screen coords) for click-by-text
         self._browser_active_turn = False  # once a browser tool runs, lock the turn to browser context
+        self._last_turn_used_browser = False  # previous turn drove the browser (continuation lock, item 12)
         self.enable_actions = True         # Phase 2 tools on/off
         self.shadow_mode = True            # preview actions before executing (design §9)
         # deepseek-v4-flash has no image input (confirmed via the P0.1 smoke test),
@@ -86,8 +90,18 @@ class App:
             except Exception as e:
                 print(f"WARNING: brain init failed ({e}). Set up deps / key.")
 
+        try:                                  # Hermes ACP brain (prototype) — independent of the local key
+            from core.brain.hermes_acp import HermesBrain
+            self.hermes = HermesBrain(self)
+            if self.hermes_mode:
+                self._spawn(asyncio.to_thread(self.hermes.start))   # warm the ACP session at boot
+        except Exception as e:
+            print(f"WARNING: Hermes brain init failed ({e}).")
+
         self._spawn(self._speaking_monitor())
         self._spawn(self._warm_all())        # parallel warmups — avoid a slow first turn
+        if config.MEM_DREAM_MINUTES > 0:
+            self._spawn(self._dream_loop())   # periodic memory consolidation (§12)
         self.sm.to(State.LISTENING)
 
         # Bind the WS server FIRST — the capability probes (below, in _warm_all) import
@@ -149,6 +163,15 @@ class App:
     async def emit_action(self, tool, status, desc):
         await self.emit({"type": "action", "tool": tool, "status": status, "desc": desc})
 
+    def _load_stt_terms(self) -> None:
+        try:
+            terms = self.memory.kv_get("stt_terms")
+            if terms:
+                from core.audio import stt
+                stt.append_terms(terms)
+        except Exception:
+            pass
+
     def _load_ui(self) -> dict:
         try:
             return json.loads((config.DATA_DIR / "ui_prefs.json").read_text())
@@ -158,14 +181,22 @@ class App:
     def _save_ui(self) -> None:
         try:
             (config.DATA_DIR / "ui_prefs.json").write_text(
-                json.dumps({"orb": self.orb_design, "memory": self.memory_on}))
+                json.dumps({"orb": self.orb_design, "memory": self.memory_on,
+                            "hermes": self.hermes_mode}))
         except Exception:
             pass
+
+    def _active_brain(self):
+        """Which brain handles a turn: Hermes (ACP) when hermes_mode is on, else local."""
+        if self.hermes_mode and self.hermes is not None:
+            return self.hermes
+        return self.brain
 
     def _config_msg(self) -> dict:
         return {"type": "config", "model": config.MODEL,
                 "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
-                "shadow": self.shadow_mode, "actions": self.enable_actions}
+                "shadow": self.shadow_mode, "actions": self.enable_actions,
+                "hermes": self.hermes_mode}
 
     def _history_msg(self) -> dict:
         return {"type": "history", "turns": self.memory.recent_turns(self.session_id, 40)}
@@ -182,18 +213,38 @@ class App:
                 "skills": [{"name": s["name"], "triggers": ", ".join(s["triggers"])} for s in skills.load()],
                 "counts": self.memory.mem_counts()}
 
-    async def _learn_bg(self, user_text: str, answer: str):
-        """Background learning loop (M2/M3): extract facts + lessons, and after a
-        successful multi-step task propose a reusable skill. Never blocks the turn."""
+    async def _learn_bg(self, user_text, answer, outcomes, tools, session_id, prior=None):
+        """Background learning loop (M2/M3): extract facts + lessons (from EVERY non-trivial
+        turn, including failed/canceled/empty ones), and propose/refine a reusable skill.
+        Snapshots are passed in so an overlapping next turn can't clobber the state.
+        Never blocks the turn."""
         from core.memory import mind
         try:
-            await asyncio.to_thread(mind.reflect, self.memory, self.session_id,
-                                    user_text, answer, list(self._turn_outcomes))
-            if len(self._turn_tools) >= 2 and all(o.get("ok") for o in self._turn_outcomes):
+            await asyncio.to_thread(mind.reflect, self.memory, session_id,
+                                    user_text, answer, outcomes, prior)
+            # Propose a skill after a multi-step task whose LAST action succeeded (a task
+            # that struggled then recovered is worth memorizing; propose_skill's own LLM
+            # gate + critic decide save/no-save — item 14).
+            if len(tools) >= 2 and outcomes and outcomes[-1].get("ok"):
                 await asyncio.to_thread(mind.propose_skill, self.memory,
-                                        user_text, list(self._turn_tools), answer)
+                                        user_text, tools, answer, outcomes)
         except Exception as e:
             trace.error("learn_bg", e)
+
+    def _prior_exchange(self):
+        """The previous turn's (user, answer) from history — for correction detection.
+        Called at turn start, before the current user message is appended to history."""
+        u = a = None
+        for m in reversed(self.history):
+            c = m.get("content")
+            if not isinstance(c, str):
+                continue
+            if m.get("role") == "assistant" and a is None and c.strip():
+                a = c
+            elif m.get("role") == "user" and u is None:
+                u = c
+                break
+        return {"user": u, "answer": a or ""} if u else None
 
     async def _summarize_bg(self, session_id: int):
         from core.memory import mind
@@ -201,6 +252,21 @@ class App:
             await asyncio.to_thread(mind.summarize_session, self.memory, session_id)
         except Exception as e:
             trace.error("summarize_bg", e)
+
+    async def _dream_loop(self):
+        """Periodic 'sleep-time' consolidation: summarize idle/unsummarized sessions and
+        re-synthesize the user profile. Off the loop; skipped while a turn is active or
+        memory is off. This is what keeps live sessions summarized (item 3's idle half)."""
+        from core.memory import mind
+        while True:
+            await asyncio.sleep(config.MEM_DREAM_MINUTES * 60)
+            if not self.memory_on or self._turn_busy() or self._speaking:
+                continue
+            try:
+                await asyncio.to_thread(mind.dream, self.memory)
+                trace.event("memory_dream")
+            except Exception as e:
+                trace.error("dream_loop", e)
 
     async def emit_sessions(self):
         await self.emit(self._sessions_msg())
@@ -240,6 +306,12 @@ class App:
             self.shadow_mode = bool(m.get("on")); await self.emit_config()
         elif t == "set_actions":
             self.enable_actions = bool(m.get("on")); await self.emit_config()
+        elif t == "set_hermes":                 # toggle Hermes (ACP) brain vs local loop
+            self.hermes_mode = bool(m.get("on"))
+            self._save_ui()
+            if self.hermes_mode and self.hermes is not None:
+                self._spawn(asyncio.to_thread(self.hermes.start))   # warm on enable
+            await self.emit_config()
         elif t == "set_model":
             if m.get("value"):
                 config.MODEL = m["value"]
@@ -329,6 +401,8 @@ class App:
         if self._speaking:
             self.stop_speaking()
         if self._turn_task and not self._turn_task.done():
+            if self.hermes_mode and self.hermes is not None:
+                self.hermes.cancel()          # barge-in: stop Hermes's IN-FLIGHT turn only
             self._turn_task.cancel()          # abandon the in-flight turn
         self._turn_task = self._spawn(self._start_turn(text, source="text"))
 
@@ -419,6 +493,16 @@ class App:
         except Exception:
             pass
         self.stop_speaking()
+        # Summarize the live session before exiting — otherwise sessions that end by
+        # "Turn off" (the common case) never get a summary. Short sync bound so quit stays fast.
+        if self.memory_on and self.session_id is not None:
+            try:
+                from core.memory import mind
+                await asyncio.wait_for(
+                    asyncio.to_thread(mind.summarize_session, self.memory, self.session_id),
+                    timeout=8)
+            except Exception:
+                pass
         try:
             from core.actions import browser
             await browser.shutdown()
@@ -435,6 +519,8 @@ class App:
         if self.kill_event:
             self.kill_event.set()
         self.stop_speaking()
+        if was_active and self.hermes_mode and self.hermes is not None:
+            self.hermes.cancel()                 # tell Hermes to stop only if a turn was running
         if self._turn_task and not self._turn_task.done():
             self._turn_task.cancel()
         if was_active:                       # only note a stop when something was running
@@ -466,26 +552,28 @@ class App:
         if not text.strip():
             return
         trace.new_turn(source, text)
-        if self.brain is None:
+        brain = self._active_brain()
+        if brain is None:
             await self.emit({"type": "transcript", "role": "assistant",
-                             "text": "Brain offline — set OPENROUTER_API_KEY in .env and restart."})
+                             "text": "Brain offline — set OPENROUTER_API_KEY (local) or enable Hermes mode."})
             return
         if self.kill_event:
             self.kill_event.clear()
         self._browser_active_turn = False    # fresh context each turn
+        prior = self._prior_exchange()       # snapshot BEFORE this turn enters history (correction detection)
         if self.session_id is None:          # first turn of a fresh chat → open a session
             self.session_id = self.memory.start_session(title=text)
             await self.emit_sessions()
         await self.emit({"type": "transcript", "role": "user", "text": text})
         self.sm.to(State.ACTIVE)
+        answer = ""
         try:
-            config.dlog("turn: brain start")
-            answer = await asyncio.wait_for(self.brain.run_turn(text), timeout=120)
+            config.dlog(f"turn: brain start (hermes={self.hermes_mode})")
+            answer = await asyncio.wait_for(brain.run_turn(text),
+                                            timeout=(300 if self.hermes_mode else 120))
             config.dlog(f"turn: brain done answer={answer[:80]!r}")
             trace.event("answer", text=answer)
             await self.emit({"type": "answer", "text": answer})
-            if self.memory_on and answer:          # learn from the turn (background, non-blocking)
-                self._spawn(self._learn_bg(text, answer))
         except asyncio.TimeoutError:
             config.dlog("turn: brain TIMEOUT")
             trace.event("turn_error", reason="timeout")
@@ -507,6 +595,14 @@ class App:
         finally:
             self.sm.to(State.LISTENING)
             self._spawn(self.emit_sessions())   # refresh sidebar (count/order)
+            # Remember whether this turn drove the browser (continuation lock next turn, item 12).
+            self._last_turn_used_browser = any(str(t).startswith("browser_") for t in self._turn_tools)
+            # Learn from EVERY non-trivial turn — including failed / canceled / empty-answer
+            # ones (those carry the strongest lesson signal). Snapshot the per-turn state so
+            # an overlapping next turn can't clobber it. In Hermes mode, Hermes owns memory.
+            if self.memory_on and not self.hermes_mode and self.session_id is not None:
+                self._spawn(self._learn_bg(text, answer, list(self._turn_outcomes),
+                                           list(self._turn_tools), self.session_id, prior))
 
     # --- TTS (streamed sentences) --------------------------------------
     def on_assistant_delta(self, text: str):

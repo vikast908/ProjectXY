@@ -15,6 +15,10 @@ PATH = Path(__file__).resolve().parent.parent / "data" / "trace.jsonl"
 
 
 def main() -> None:
+    try:                                  # traces contain emoji/unicode; Windows console is cp1252
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     args = sys.argv[1:]
     errors_only = "--errors" in args
     n = next((int(a) for a in args if a.isdigit()), 1)

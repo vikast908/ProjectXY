@@ -164,6 +164,64 @@ A max-effort review fixed 15 correctness/robustness findings + a cleanup cluster
 - **Pending / deferred:** see `roadmap.md` — Gmail email skill, the **four-store memory system**
   (§12), a CUDA torch build (GPU present, torch is CPU-only), stronger action-turn model, silero-vad.
 
+### Update — 2026-07-05 (panel UI/UX pass + standards codified in §10)
+
+Two panel polish passes plus a formal, code-bound design-system section:
+- **Accessibility:** darkened `--ink-faint` (#7F8CAA→#5C6A8C, ~3.4→~5.4:1, now AA); added `:focus-visible`
+  rings to every control; added a `prefers-reduced-motion` guard (neutralizes the speaking-pill pulse +
+  bubble-rise); chat/system message text is now selectable (global `user-select:none` kept for chrome).
+- **Hierarchy & consistency:** the primary "Start listening" CTA reads as primary **at rest**
+  (accent-tonal) — solid accent still means *listening*; full-color emoji (🧠🌙🎙👁) replaced with
+  monochrome `currentColor` SVGs to hold the two-color Tau palette; font sizes normalized to an **11–16**
+  scale (dropped the 10 / 10.5 / 11.5 / 12.5 one-offs).
+- **Safety UX:** "Enable desktop control" is now an **amber high-consequence card** + a **confirm-on-enable**
+  dialog; model inputs surface unsaved edits (Set button lights up → flashes "Saved ✓").
+- **Layout/width:** orb dropdown sized to content (`#orbdesign` capped; `.mini` `white-space:nowrap` so
+  "Hide orb" stops wrapping); chat + controls + drawers constrained to a centered **`--content-max:900px`**
+  column on wide/maximized windows (was: bubbles fanned to both edges). Verified at 860px + 1600px.
+- **Standards:** §10 rewritten as the full UI/UX standard (tokens · layout · motion · state matrix · a11y ·
+  micro-copy, plus voice / ambient / latency / consent) so UI work no longer needs re-briefing. All visual
+  tokens live in `overlay/renderer/app.css :root`.
+
+### Update — 2026-07-05 (memory + task-reliability upgrades — Tiers 1–4)
+
+A review vs. SOTA (Mem0 / Zep / Letta / Mastra / ReasoningBank / AWM) found the four-store design
+frontier-aligned but *under-firing* (1 reflect in 13 real turns; 0 lessons/summaries in the DB).
+Shipped the following — **all local** (no embeddings/graph/extra infra), verified by unit tests + a
+live `pass^k` harness (chat pass^5 = 1.0; recall of a stored fact 3/3):
+
+- **Learning loop fires on every non-trivial turn.** `_learn_bg` now runs from `_start_turn`'s
+  `finally` — including failed / canceled / empty-answer turns (the strongest signal) — with per-turn
+  snapshots so an overlapping turn can't clobber state. `reflect` receives the PREVIOUS exchange, so a
+  correction ("I said agentic, not authentic") becomes a fact **and** a lesson. Sessions summarize on
+  shutdown and via a periodic job. (Live: reflect fired 27× across a test run, writing keyworded facts.)
+- **Consolidation (Mem0-style).** `mind._upsert_fact` reconciles each new fact against its neighbors →
+  **ADD / UPDATE(supersede) / SKIP**, so duplicates & contradictions stop piling up. `mem_facts` gained
+  `keywords`, `valid_to`, `superseded_by` (superseded rows kept as history); `get_facts` returns current
+  only. Added `mem_kv`, `facts_like`, `update_fact`, `supersede_fact`.
+- **Retrieval-key enrichment.** reflect writes LLM `keywords` beside each fact/lesson; recall matches
+  text + keywords (paraphrase-robust). `search_turns` now `ORDER BY rank` (was arbitrary order).
+- **Action-time lessons.** The loop injects a matching lesson (`mind.lessons_for_action`) into the tool
+  result as the agent acts with that tool — the design's "lesson right before a matching action", wired.
+- **Dreaming.** `_dream_loop` (every `MEM_DREAM_MINUTES`, default 20) summarizes idle sessions and
+  re-synthesizes an editable user **profile** (`mem_kv`), injected each turn in place of raw user facts.
+- **Task reliability:** enforced post-condition verify (loop refuses to "finish" right after a mutation
+  without a capture_screen/browser_read; **`browser_type` reads the field back** — the turn-11 "said
+  Done, composer empty" bug); deterministic browser **entry-routing** + a **continuation lock** +
+  process-name browser detection (`uia.foreground_is_browser`); **recitation** of the goal after round 4;
+  **honest MAX_ROUNDS** exit that also records a lesson.
+- **Procedural memory:** auto-skills now **refine** over time (rewrite unless the user adopted the file,
+  detected via the auto-marker) and embed the proven **tool sequence** for replay-as-plan; skill matching
+  scores name/description overlap, not just brittle trigger words (`description:` front-matter added).
+  **STT-correction memory:** mishears learned by reflect bias the live Whisper prompt
+  (`stt.append_terms`, persisted in `mem_kv`; loaded at boot).
+- **Tooling:** `scripts/passk.py` (pass^k consistency harness — a 90%/run agent is 57% over 8 runs);
+  `scripts/showtrace.py` UTF-8 fix.
+
+Deferred (roadmap): hybrid sqlite-vec recall (only if traces show paraphrase misses — lexical stays a
+co-equal channel), true deterministic replay-*bypass* (risky on a live desktop; replay-as-plan ships
+now), per-item memory write-approval.
+
 ---
 
 ## 1. Architecture
@@ -312,15 +370,149 @@ Transitions via hotkey, tray, and voice. Push-to-talk in v1; continuous listenin
   plain text before executing, until the user trusts autonomy.
 - **Action log:** every action + result persisted (sqlite) for review.
 
-## 10. UI/UX design
+## 10. UI/UX standards (code-bound — the standing brief for all UI work)
 
-The overlay *is* the product. Principles:
+The overlay *is* the product, and it has **two surfaces with opposite jobs**: the **orb**
+(`orb.html`/`orb.js`/`orb.css` — ambient, wordless, never in the user's way) and the **panel**
+(`app.html`/`renderer/app.css`/`renderer/app.js` — all text, config, history). This section is the
+standing spec: **follow it instead of re-deriving UI decisions.** It is code-bound — file/token names
+point at the real implementation. **The visual tokens are the source of truth and live in
+`overlay/renderer/app.css :root`** (the orb has its own `orb.css`). If a value here disagrees with the
+CSS, the CSS wins and this doc is stale — fix it (§0 update discipline, and the code-truth grep in
+CLAUDE.md). Palette lineage: twotimespi.dev **"Tau"** light "paper" theme — **two colors carry the
+work** (indigo accent + slate ink on white/paper), red = danger, amber = consequence. New UI must not
+introduce new hues or full-color emoji.
 
-- **Click-through by default (load-bearing).** The transparent window must pass mouse events to
-  the app underneath, *except* over the orb/panel. Electron:
-  `win.setIgnoreMouseEvents(true, {forward:true})`, toggled off on hover of interactive regions.
-  Getting this wrong silently blocks the user's real clicks.
-- **One ambient object, many states** (small orb/pill in a corner, calm by default):
+### 10.1 Design tokens (`app.css :root`)
+
+**Color** (primitive values today; see 10.11 for the two-tier target):
+
+| Token | Value | Use |
+|---|---|---|
+| `--ground` | #FFFFFF | window bg, cards, inputs |
+| `--paper` / `--paper-2` | #EEF2FA / #F4F7FD | sidebar & drawers / assistant bubble |
+| `--grid` / `--grid-strong` | #DCE4F2 / #C9D6EE | hairlines / control borders |
+| `--ink` / `--ink-soft` / `--ink-faint` | #13213C / #54607A / #5C6A8C | text 1° / 2° / 3° (all ≥4.5:1 AA) |
+| `--accent` / `--accent-soft` / `--accent-line` | #1B3FA0 / 5% α / #8FB4FF | primary, tints, focus/active borders |
+| `--red` | #D6435B | danger / error / interrupt |
+| `--warn` / `--warn-line` / `--warn-bg` | #8A6206 / #E4C67A / #FBF4E1 | high-consequence (desktop control) |
+
+**Type** — `--sans` (Space Grotesk) for content; `--mono` (JetBrains Mono) for meta/labels/system
+messages. Scale in px, **no half-steps**: **11** micro (state/conn/cap pills, session meta) · **12**
+secondary (hints, system msgs) · **13** controls, inputs, list items · **14** body + chat bubbles ·
+**15** primary CTA + confirm question · **16** brand. Weights: 400 body · 600 labels/secondary · 700
+CTAs/brand. **Do** pick from this scale; **Don't** reintroduce 10 / 10.5 / 11.5 / 12.5.
+
+**Spacing** — target **4px scale for all new work: 4 · 8 · 12 · 16 · 20 · 24 · 32**. Legacy off-scale
+values (9 / 11 / 13 / 22px) predate the scale — don't propagate them. **Radius:** 7 chips · 9
+inputs/small buttons · 12 primary & `.ctl` · 14 bubbles · 16 modal · 999 pills. **Layout constants:**
+`--content-max:900px`, sidebar 250px fixed, default window 860×640 (`main.js`), drawers `max-height`
+52vh (settings) / 56vh (memory).
+
+**Motion** — 120–180ms for control feedback, 250ms for state pills; `ease-out` for entrances. If motion
+grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefers-reduced-motion` (10.4).
+
+### 10.2 Layout, spacing & responsiveness
+
+- **Frame:** fixed 250px sidebar + fluid main column; header and control bar are full-width bands.
+- **Readable column (load-bearing on wide/maximized windows):** chat, controls, and drawer rows are
+  capped to `--content-max` and centered — `padding-inline: max(base, calc((100% - var(--content-max))/2))`
+  on `#chat`/`#controls`, `max-width` + centering on `.settings > *`/`.memdrawer > *`. Without this,
+  `.msg{max-width:74%}` fans bubbles to both edges. The cap collapses to the base inset below ~900px, so
+  the 860px default is unchanged. **Do** keep new full-width regions inside this column.
+- **Buttons never wrap to a 2nd line:** `white-space:nowrap` on `.primary`/`.ctl`/`.mini`/`.btn`/
+  `.newchat`/`.icon-btn`; size dropdowns to content (see `#orbdesign`), don't let a `width:100%` control
+  eat a shared `.inline` row.
+- **Scope note:** this is a **desktop, single-window, resizable** app. **In scope:** fluid reflow on
+  resize. **Out of scope (today):** mobile / adaptive "swap to card list," and **container queries** —
+  don't add them speculatively.
+
+### 10.3 Visual hierarchy, information architecture & progressive disclosure
+
+- **Hierarchy** via the type scale + weight, not new colors: brand 16/700 → primary CTA 15/700 → body
+  14 → meta 11/mono. One primary action per surface (`.primary`); everything else is `.ctl`/`.mini`.
+- **Reading pattern:** the top bar is an F/Z anchor — brand top-left, system status (state pill + conn)
+  top-right; primary action bottom-left of the control bar where the thumb/eye lands.
+- **Gestalt:** group with **common region** (cards/drawers: `.settings`, `.memdrawer`, `.sess`,
+  `.chk.risky`) and **proximity** (the 4px spacing scale). Related control + button share one `.inline`
+  row.
+- **Progressive disclosure:** the primary surface stays calm — chat + one CTA. Config hides behind the
+  **gear** (`#settings`), memory behind the **🧠 drawer** (`#memory`), past chats in the collapsible
+  sidebar. Advanced/rare controls (models, effort, vision) live in the drawer, not the main view.
+
+### 10.4 Motion, micro-interactions & system feedback
+
+- **Transitions:** `all .12–.25s` on hover/focus/active; bubble entrance `@keyframes rise` (.18s);
+  speaking state `@keyframes pulse` (1s, the only looping animation). **Reduced motion:** a
+  `@media (prefers-reduced-motion:reduce)` block neutralizes all animations/transitions — **required**;
+  any new animation must be covered by it.
+- **Micro-interactions (shipped):** copy chip `⧉ → ✓` on click; model **Set** button lights up while an
+  edit is unsaved → flashes "Saved ✓"; state pill pulses while speaking; orb reacts on input.
+- **System feedback = inline + ambient + spoken, not toasts.** Action/turn outcomes render as centered
+  `.msg.system` lines keyed by status (`done`/`error`/`stopped`/`canceled`/`killed`/`preview` via
+  `addSystem(text, kind)`); live status shows in the state pill + orb; destructive results are also
+  **spoken**. **We do not use skeleton screens** — the loading model is **token streaming**
+  (`assistant_delta`) + orb "thinking"/"speaking" state (see 10.9). Connection issues surface as
+  `.conn.off "offline"`; the overlay auto-reconnects (~1s).
+- **Input tolerance:** local list filtering (`#search`) and dirty-tracking are cheap → no debounce
+  needed; the real "debounce" is speech-side (VAD endpoint ~600ms, 10.9). Inputs are forgiving (model
+  IDs trimmed; STT `initial_prompt` absorbs mishears; Whisper near-silence hallucinations gated by VAD).
+
+### 10.5 Component & page-state matrix
+
+**Account for every state, not the happy path.** Component states (as-built):
+
+| Component | Default | Hover | Focus | Active/Selected | Other |
+|---|---|---|---|---|---|
+| `.primary` (Start listening) | accent-tonal | darker tint | focus ring | `.on` = solid accent (listening) | — |
+| `.ctl` | ghost | paper | focus ring | `#interrupt` = solid red when armed | `:disabled` opacity .4 |
+| `.mini` | ghost | paper | focus ring | `.primary-mini` / `.danger-mini` | `.dirty` (unsaved) / `.saved` |
+| `input,select` | grid border | — | focus ring | — | `.dirty` = accent ring |
+| `.statepill` | idle | — | — | listening / thinking / speaking(pulse) / paused | color **+ text label** |
+| `.cap` | — | — | — | `.on` (accent) / `.off` (red) | ⚠ **on/off is color-alone — add a glyph** |
+| `.msg` | user / assistant / system | shows `.copy` | — | — | text selectable |
+| `.sess` | rest | bg | ⚠ not focusable | `.active` (accent bar) | `.sess-del` on hover |
+
+**Page-level states:** **Empty/day-one** (`#empty` — orb + "Click *Start listening* … and just talk",
+the onboarding CTA) · **Ideal** (populated chat, centered column) · **Viewing past** (read-only banner +
+Resume) · **Disconnected** (`.conn.off`, auto-reconnect) · **Consent** (confirm modal, 10.11) ·
+**Partial** (missing avatar/title → session falls back to first line / "Earlier conversation"). New
+screens must define all of these before they're "done."
+
+### 10.6 Accessibility (WCAG AA baseline)
+
+- **Contrast:** all text tokens meet AA — `--ink` ~15:1, `--ink-soft` ~6.3:1, `--ink-faint` ~5.4:1
+  (the floor), accent/warn on their backgrounds ≥4.5:1. **Don't** use `--ink-faint` on tinted
+  backgrounds without re-checking.
+- **Never color alone:** pair color with text/glyph. Met by state pill (label), conn (text), system
+  errors (`error:` prefix). **Open gap:** `.cap` on/off is color-only — add a ✓/○ glyph.
+- **Keyboard:** `:focus-visible` accent ring on all buttons/inputs/checkboxes; tab order follows DOM.
+  **Open gap:** `.sess` rows are `<div onclick>` — not focusable/operable; a real fix needs
+  `tabindex="0"` + Enter/Space handlers (+ modal focus trap for `#confirm`).
+- **Motor:** desktop mouse targets ≥24px (WCAG 2.5.8) — met (`.icon-btn` 34px). 44px is the touch
+  guideline; N/A while there's no touch surface.
+- **Screen-reader/semantics:** use real elements (`<header>/<aside>/<main>/<section>/<button>` — already
+  do). **Icon-only buttons must carry an accessible name** — currently `title` (sidetoggle/🧠/gear);
+  prefer `aria-label` + `aria-hidden="true"` on the decorative SVG.
+
+### 10.7 Micro-copy & content design
+
+- **Voice & tone:** Jarvis is concise, calm, competent; **voice-first** everywhere. Encouraging in the
+  empty state, precise and serious in confirms/errors.
+- **Actionable labels — strong verbs, name the object:** "Start listening", "Turn off", "Run in
+  background", "Resume", "Set", "Deny / Allow" (not "OK/Cancel").
+- **Error prevention & recovery:** say *how* to fix, not just *that* it's wrong; the desktop-control
+  card states the consequence up front ("Lets Jarvis move your mouse, type, and run commands"); the
+  `ask_user` tool clarifies ambiguous requests rather than guessing.
+- **L10n:** **out of scope today** (English-only STT `distil-small.en`). Caveat for later: `nowrap`
+  CTAs and tight buttons will clip ~30% German expansion — revisit containers if we localize.
+
+### 10.8 Ambient overlay behavior (the orb)
+
+- **Click-through by default (load-bearing).** The transparent orb window passes mouse events to the app
+  underneath *except* over the orb disc — `win.setIgnoreMouseEvents(true, {forward:true})`, toggled off
+  on hover of interactive regions. Getting this wrong silently blocks the user's real clicks.
+- **One ambient object, many states** (small, corner, calm by default):
   | State | Look |
   |---|---|
   | Armed/idle | dim, small, slow breathing |
@@ -329,13 +521,57 @@ The overlay *is* the product. Principles:
   | Speaking | waveform synced to Kokoro |
   | About to act (shadow) | **amber**, countdown ring, action text ("Clicking 'Delete' in 1s…") |
   | Paused | greyed, unmistakably off |
-- **Acknowledge instantly** — orb reacts the moment the user stops talking, before the answer
-  exists (perceived-latency management).
-- **Live action feed** during automation — narrate every action in plain language, always.
-  This is both the safety surface and what makes autonomy feel trustworthy, not creepy.
-- **Confirmations:** visual button + spoken prompt; kill affordance always physically obvious.
-- **Takeover:** rich answers/annotations **grow from the orb** (smooth expand), instantly
-  dismissible (click-away / hotkey / voice) — never a jarring window pop.
+- **Non-intrusive:** always-on-top but never focus-stealing; **Run in background** hides orb + panel yet
+  keeps tray + global hotkeys (voice still works). Five switchable WebGL styles, same state inputs.
+- **Takeover:** rich answers/annotations **grow from the orb** (smooth expand), instantly dismissible
+  (click-away / hotkey / voice) — never a jarring window pop.
+
+### 10.9 Voice / conversational UX (the primary interface)
+
+- **Speak-vs-show:** the answer is **spoken**; the panel is the *transcript + detail*, never a
+  prerequisite. Never say "the rest is on your screen" — the user may have no panel open.
+- **Spoken output is sanitized at one choke point — `tts.speak()`** (strips `**`, backticks, headings,
+  bullets, links; drops formatting-only lines). Callers never pre-strip. **Keep answers short via the
+  prompt** (voice-first 1–3 sentence summary, offer detail) — **not** by truncation.
+- **Turn-taking & barge-in:** continuous open-mic; the mic is **gated while TTS is busy** (speaking or
+  queued) so it can't self-trigger; **Interrupt** (`Ctrl+Alt+.` / button) purges speech and halts the
+  text stream instantly. The kill affordance is always physically obvious.
+- **Acknowledge instantly:** the orb reacts the moment the user stops talking, before the answer exists.
+
+### 10.10 Latency & perceived performance (a UX contract)
+
+Latency *is* the UX for a real-time agent — see the **three budgets in §3** (chat ~1–2.5s, vision ~3–8s,
+action multi-second/step). Rules: **acknowledge instantly** (orb/pill), **stream** tokens to TTS and
+speak the narration **while tools run** (not after), **bind the port first and warm models in the
+background** so the UI is never blocked, and keep reasoning effort **adaptive** (low by default). No
+spinners-as-theater and no skeletons — motion always maps to real work.
+
+### 10.11 Agent trust, consent & safety UX (ties to §9)
+
+The agent can click/type/run on the user's machine, so consent is a first-class UX surface:
+
+- **Actuator hierarchy is a UX rule too:** browser CDP → shell/shortcuts → UIA `click_element` →
+  `click_target` (vision) last. Deterministic actions feel trustworthy; pixel-guessing doesn't.
+- **Graduated consent:** enabling **desktop control** is a high-consequence toggle → amber `.chk.risky`
+  card **+ confirm-on-enable** dialog. **Shadow/preview** shows each action in plain text (cancelable)
+  before it runs.
+- **Destructive actions confirm with a visual button *and* a spoken prompt — never voice-only** (a
+  misheard "yes" is the nightmare case). Buttons are "Deny / Allow", not "OK/Cancel".
+- **Live action feed:** narrate every action in plain language, always — it's both the safety surface
+  and what makes autonomy feel trustworthy rather than creepy.
+
+### 10.12 Governance — keeping this from drifting
+
+- **Tokens live in `app.css :root`; this section documents them.** Change tokens there, then update
+  10.1. Target a **two-tier** system as it grows: *primitives* (raw hex) → *semantic* (e.g.
+  `--bg-brand`, `--text-danger`) → optional *component* tokens. Migrate the current one-off alpha hexes
+  (`#1b3fa014`, `#8fb4ff55`, `#d6435b10/12/14/40`, `#16358a`) into named tokens.
+- **Behavior-first:** fix agent behavior in `skills/*.md` before code (they hot-reload); fix look/layout
+  in `app.css` (it reloads on overlay restart). Keep this §10 and §0 in sync via the code-truth grep.
+- **Do / Don't (quick gate for any UI change):** ✅ pull from the token scales · one primary action per
+  surface · every state in the 10.5 matrix · `:focus-visible` + reduced-motion on anything new · content
+  inside `--content-max`. ❌ new hues or full-color emoji · color-alone meaning · voice-only destructive
+  confirms · truncating spoken answers · `width:100%` controls that wrap CTAs · skeletons/spinner theater.
 
 ## 11. Data & storage
 Local **sqlite** (`data/projectxy.sqlite`, WAL): `sessions` (id, started_at, title) and `turns`
