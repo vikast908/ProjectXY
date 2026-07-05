@@ -60,6 +60,15 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
   barge-in** (`BARGE_IN`) keeps the mic open while speaking and interrupts only on speech above the echo
   floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS`. All flag-guarded → degrade to the prior energy-VAD path.
   Mic-side behaviour needs LIVE tuning (can't be validated headlessly); flags above are the knobs.
+- **Speech engines are pluggable** (Settings; `config.STT_ENGINE`/`TTS_ENGINE`): STT `parakeet`
+  (NVIDIA Parakeet TDT — best on Indian accent) | `whisper` (large-v3-turbo); TTS `chatterbox`
+  (most natural + voice cloning via `TTS_CLONE_REF`) | `kokoro`. **Chatterbox & Parakeet run in
+  ISOLATED venvs as stdio subprocess workers** (`core/audio/worker.py` + `*_client.py` ↔
+  `scripts/*_worker.py`) because their deps (numpy 1.26/torch 2.6; NeMo) would wreck the core env.
+  Venvs live outside OneDrive (`%LOCALAPPDATA%\ProjectXY\venvs`), built by `scripts/setup_*.ps1`.
+  `available()`=False until installed → STT falls back parakeet→whisper, TTS chatterbox→kokoro (never
+  breaks). NEVER `pip install chatterbox-tts`/NeMo into `.venv312` — it downgrades numpy/torch and
+  breaks Kokoro + the VAD.
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
   char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
   once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:

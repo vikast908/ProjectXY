@@ -377,6 +377,27 @@ English. Now (`core/audio/stt.py`, `config.STT_*`):
   speaking (old behavior). All of it is flag-guarded and degrades to the prior proven path.
 - Settings: **Speech recognition** device select + **"Let me talk over the assistant"** toggle; persisted.
 
+### Update — 2026-07-05 (pluggable speech engines: Parakeet STT + Chatterbox TTS)
+
+Speech is now **engine-pluggable**, so the best model for each job can be swapped in Settings:
+- **STT:** `parakeet` (NVIDIA Parakeet TDT 0.6B — ~14% WER on Indian English vs Whisper's ~20%) **|**
+  `whisper` (faster-whisper, now **large-v3-turbo** on GPU). `config.STT_ENGINE`; default **parakeet**.
+- **TTS:** `chatterbox` (Resemble Chatterbox — most natural, **voice cloning** via a ~10s reference wav)
+  **|** `kokoro` (fast default). `config.TTS_ENGINE` + `TTS_CLONE_REF`; default **chatterbox**.
+- **Isolation (the key design point):** Chatterbox pins `numpy 1.26 / torch 2.6 / transformers 5.2` and
+  Parakeet needs NeMo + torch-CUDA — both would **break the core env** (numpy 2.x, torch 2.12, Kokoro,
+  the numpy VAD/effects). So each runs in its **own venv as a stdio subprocess worker**: `core/audio/
+  worker.py` (generic client) + `chatterbox_client.py`/`parakeet_client.py` (core side) drive
+  `scripts/chatterbox_worker.py`/`parakeet_worker.py` (inside the isolated venv). Venvs live **outside
+  OneDrive** (`%LOCALAPPDATA%\ProjectXY\venvs\…`), built by `scripts/setup_{chatterbox,parakeet}.ps1`.
+- **Graceful fallback:** a client's `available()` is False until its venv exists, so STT resolves
+  parakeet→whisper and TTS resolves chatterbox→kokoro (per-sentence for TTS) — the app never breaks, and
+  the panel shows "not installed, using Whisper/Kokoro". Dispatch is transparent to callers; `tts` carries
+  a per-sentence sample rate so a 24kHz Chatterbox clip and a Kokoro clip play correctly.
+- Settings: **Recognition engine** + **Voice engine** selectors, a **Clone voice** path field, and
+  install-status hints; WS `set_stt_engine`/`set_tts_engine`/`set_clone_ref`; persisted; workers warmed
+  off-loop on change.
+
 ---
 
 ## 1. Architecture
