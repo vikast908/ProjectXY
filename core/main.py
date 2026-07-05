@@ -56,6 +56,7 @@ class App:
         if _ui.get("tts_engine"): config.TTS_ENGINE = _ui["tts_engine"]   # chatterbox | kokoro
         if _ui.get("tts_clone_ref") is not None: config.TTS_CLONE_REF = _ui["tts_clone_ref"]
         if _ui.get("barge_in") is not None: config.BARGE_IN = bool(_ui["barge_in"])  # talk-over toggle
+        self.cloned_voices = self._load_clones()   # [{name, ref}] saved Chatterbox voice clones
         try:
             if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
         except (TypeError, ValueError):
@@ -206,6 +207,18 @@ class App:
         except Exception:
             pass
 
+    def _load_clones(self) -> list:
+        try:
+            return json.loads((config.DATA_DIR / "cloned_voices.json").read_text())
+        except Exception:
+            return []
+
+    def _save_clones(self) -> None:
+        try:
+            (config.DATA_DIR / "cloned_voices.json").write_text(json.dumps(self.cloned_voices))
+        except Exception:
+            pass
+
     def _active_brain(self):
         """Which brain handles a turn: Hermes (ACP) when hermes_mode is on, else local."""
         if self.hermes_mode and self.hermes is not None:
@@ -283,7 +296,8 @@ class App:
                 "tts_engine": config.TTS_ENGINE,          # chatterbox | kokoro (preference)
                 "tts_engine_effective": tts.current_engine(),      # what TTS engine is actually used
                 "chatterbox_installed": tts.chatterbox_installed(),
-                "clone_ref": config.TTS_CLONE_REF,        # voice-clone reference wav (chatterbox)
+                "clone_ref": config.TTS_CLONE_REF,        # active voice-clone reference (chatterbox)
+                "cloned_voices": self.cloned_voices,      # [{name, ref}] saved clones for the voice list
                 "barge_in": config.BARGE_IN}              # talk-over-the-assistant enabled?
 
     def _preview_voice(self) -> None:
@@ -460,9 +474,35 @@ class App:
             self._save_ui()
             self._spawn(self._warm_engines_bg())
             await self.emit_config()
-        elif t == "set_clone_ref":               # chatterbox voice-clone reference wav path
+        elif t == "set_clone_ref":               # select a voice: "" = built-in, else a clone's ref path
             config.TTS_CLONE_REF = (m.get("value") or "").strip()
+            if config.TTS_CLONE_REF:
+                config.TTS_ENGINE = "chatterbox"     # a clone only works with Chatterbox
+                self._spawn(self._warm_engines_bg())
             self._save_ui(); await self.emit_config()
+        elif t == "add_clone_voice":             # register a named voice clone → appears in the list
+            name = (m.get("name") or "").strip()
+            path = (m.get("path") or "").strip()
+            if not name:
+                await self.emit({"type": "transcript", "role": "system", "text": "Clone needs a name."})
+            elif not (path and os.path.isfile(path)):
+                await self.emit({"type": "transcript", "role": "system",
+                                 "text": f"Clone file not found: {path}"})
+            else:
+                self.cloned_voices = [v for v in self.cloned_voices if v.get("name") != name]
+                self.cloned_voices.append({"name": name, "ref": path})
+                self._save_clones()
+                config.TTS_ENGINE = "chatterbox"; config.TTS_CLONE_REF = path   # activate the new voice
+                self._save_ui(); self._spawn(self._warm_engines_bg())
+            await self.emit_config()
+        elif t == "remove_clone_voice":
+            name = (m.get("name") or "").strip()
+            gone = next((v for v in self.cloned_voices if v.get("name") == name), None)
+            self.cloned_voices = [v for v in self.cloned_voices if v.get("name") != name]
+            self._save_clones()
+            if gone and config.TTS_CLONE_REF == gone.get("ref"):
+                config.TTS_CLONE_REF = ""; self._save_ui()      # deselected → back to built-in
+            await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())
         elif t == "get_config":

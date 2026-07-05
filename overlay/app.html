@@ -83,8 +83,14 @@
             <option value="chatterbox">Chatterbox — most natural, cloneable</option>
             <option value="kokoro">Kokoro — fast, lightweight</option>
           </select></div>
-        <div class="setrow" id="clonerow"><label>Clone voice <span class="muted">(Chatterbox — path to a ~10s .wav)</span></label>
-          <input id="cloneref" type="text" placeholder="C:\path\to\your_voice.wav (blank = built-in voice)" /></div>
+        <div class="setrow" id="clonerow"><label>Cloned voice <span class="muted">(Chatterbox)</span></label>
+          <div class="inline"><select id="clonevoice"></select><button id="cloneremove" class="mini">✕</button></div></div>
+        <div class="setrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
+          <div class="inline">
+            <input id="clonename" type="text" placeholder="name" style="max-width:130px" />
+            <input id="clonepath" type="text" placeholder="C:\path\to\voice.m4a" />
+            <button id="cloneadd" class="mini">Add</button>
+          </div></div>
         <div class="setrow"><label>Voice</label>
           <select id="ttsvoice"></select></div>
         <div class="setrow"><label>Speed</label>

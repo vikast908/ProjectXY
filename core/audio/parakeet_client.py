@@ -14,16 +14,18 @@ from core import config
 from core.audio.worker import Worker
 
 _worker: Worker | None = None
+_lock = threading.Lock()
 
 
 def _get() -> Worker:
     global _worker
-    if _worker is None:
-        from pathlib import Path
-        script = str(Path(config.ROOT) / "scripts" / "parakeet_worker.py")
-        py = os.path.join(config.PARAKEET_VENV, "Scripts", "python.exe")
-        _worker = Worker(py, script, env_extra={"PROJECTXY_PARAKEET_ONNX": config.PARAKEET_MODEL})
-    return _worker
+    with _lock:
+        if _worker is None:
+            from pathlib import Path
+            script = str(Path(config.ROOT) / "scripts" / "parakeet_worker.py")
+            py = os.path.join(config.PARAKEET_VENV, "Scripts", "python.exe")
+            _worker = Worker(py, script, env_extra={"PROJECTXY_PARAKEET_ONNX": config.PARAKEET_MODEL})
+        return _worker
 
 
 def available() -> bool:

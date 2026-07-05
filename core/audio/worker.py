@@ -46,11 +46,13 @@ class Worker:
                 return False
             try:
                 q: "queue.Queue" = queue.Queue()
+                # PROJECTXY_PARENT_PID lets the worker self-terminate if the core dies (even on a
+                # force-kill mid-synth), so GPU-holding workers never orphan and exhaust VRAM.
                 self._proc = subprocess.Popen(
                     [self.venv_python, self.script],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, encoding="utf-8", bufsize=1,
-                    env={**os.environ, **self.env_extra},
+                    env={**os.environ, **self.env_extra, "PROJECTXY_PARENT_PID": str(os.getpid())},
                 )
                 self._q = q
                 threading.Thread(target=self._reader, args=(self._proc, q), daemon=True).start()

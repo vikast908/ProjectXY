@@ -18,6 +18,7 @@ faster-whisper>=1.0     # local STT (hotwords + bundled Silero VAD need >=1.1)
 # nvidia-cublas-cu12      # CUDA cuBLAS runtime (GPU STT)
 # nvidia-cudnn-cu12       # cuDNN runtime (GPU STT)
 sounddevice>=0.4        # mic capture + audio playback
+imageio-ffmpeg          # bundled ffmpeg — transcodes clone refs (.m4a/.mp3/…) to wav for Chatterbox
 numpy>=1.26
 # kokoro                # local TTS  (install per Kokoro's instructions; pin per your CUDA/CPU)
 # webrtcvad             # or silero-vad, for endpointing

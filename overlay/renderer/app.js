@@ -251,8 +251,13 @@ function fillConfig(m) {
   if (m.tts_engine_effective !== undefined)
     $('ttsenghint').textContent = (m.tts_engine === 'chatterbox' && !m.chatterbox_installed)
       ? '— not installed, using Kokoro' : `— ${m.tts_engine_effective}`;
-  if (m.clone_ref !== undefined && document.activeElement !== $('cloneref'))
-    $('cloneref').value = m.clone_ref || '';
+  // Cloned voices: built-in + saved clones, selectable by name
+  if (m.cloned_voices) {
+    const opts = ['<option value="">Built-in Chatterbox voice</option>'].concat(
+      m.cloned_voices.map((v) => `<option value="${v.ref}">★ ${v.name}</option>`));
+    $('clonevoice').innerHTML = opts.join('');
+    $('clonevoice').value = m.clone_ref || '';
+  }
   refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
@@ -336,7 +341,16 @@ $('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevi
 $('sttdevice').onchange = () => send({ type: 'set_stt_device', value: $('sttdevice').value });
 $('sttengine').onchange = () => send({ type: 'set_stt_engine', value: $('sttengine').value });
 $('ttsengine').onchange = () => send({ type: 'set_tts_engine', value: $('ttsengine').value });
-$('cloneref').onchange = () => send({ type: 'set_clone_ref', value: $('cloneref').value });
+$('clonevoice').onchange = () => send({ type: 'set_clone_ref', value: $('clonevoice').value });
+$('cloneadd').onclick = () => {
+  const n = $('clonename').value.trim(), p = $('clonepath').value.trim();
+  if (n && p) { send({ type: 'add_clone_voice', name: n, path: p }); $('clonename').value = ''; $('clonepath').value = ''; }
+};
+$('cloneremove').onclick = () => {
+  const sel = $('clonevoice');
+  const name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text.replace(/^★ /, '') : '';
+  if (name && sel.value) send({ type: 'remove_clone_voice', name });
+};
 $('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');

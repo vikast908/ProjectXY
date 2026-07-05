@@ -25,7 +25,37 @@ def _text_of(res):
     return str(r)
 
 
+def _watch_parent() -> None:
+    """Exit if the core (parent) process dies — so the worker never orphans."""
+    ppid = int(os.environ.get("PROJECTXY_PARENT_PID", "0") or "0")
+    if not ppid:
+        return
+    import threading
+    import time
+
+    def _loop():
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            STILL_ACTIVE = 259
+            while True:
+                time.sleep(3)
+                h = k.OpenProcess(0x1000, False, ppid)
+                if not h:
+                    os._exit(0)
+                code = ctypes.c_ulong()
+                ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+                k.CloseHandle(h)
+                if ok and code.value != STILL_ACTIVE:
+                    os._exit(0)
+        except Exception:
+            return
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 def main() -> None:
+    _watch_parent()
     # onnx-asr runs Parakeet TDT via ONNX/onnxruntime — no NeMo, no torch (NeMo crashes on Windows).
     try:
         import onnx_asr

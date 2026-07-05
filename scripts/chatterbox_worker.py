@@ -15,7 +15,38 @@ def _emit(o: dict) -> None:
     _REAL_OUT.flush()
 
 
+def _watch_parent() -> None:
+    """Exit if the core (parent) process dies — so a GPU-holding worker never orphans and exhausts
+    VRAM, even when the core is force-killed while this worker is mid-synthesis."""
+    ppid = int(os.environ.get("PROJECTXY_PARENT_PID", "0") or "0")
+    if not ppid:
+        return
+    import threading
+    import time
+
+    def _loop():
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            STILL_ACTIVE = 259
+            while True:
+                time.sleep(3)
+                h = k.OpenProcess(0x1000, False, ppid)   # PROCESS_QUERY_LIMITED_INFORMATION
+                if not h:
+                    os._exit(0)
+                code = ctypes.c_ulong()
+                ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+                k.CloseHandle(h)
+                if ok and code.value != STILL_ACTIVE:
+                    os._exit(0)
+        except Exception:
+            return
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 def main() -> None:
+    _watch_parent()
     try:
         import numpy as np  # noqa: F401
         import torch
