@@ -312,6 +312,30 @@ Live desktop-actuation testing of Hermes mode drove these fixes (all in `core/br
   top of the actuator hierarchy) over hunting GUI buttons, a higher-tier model for the edit step, or a
   CLI/ffmpeg edit path. GUI video-editing is the least-reliable actuation as the docs already warn.
 
+### Update — 2026-07-05 (Speculative Perception Cache — faster desktop tasks, experimental)
+
+Desktop tasks call `capture_screen` many times, serially, while the model waits — and the screen is
+usually **unchanged** between steps (verify-after-act) or changes only right after an action. Recomputing
+the full UIA walk + OCR each time is the dominant per-step cost (~130–300ms, up to seconds with vision).
+The **Speculative Perception Cache** (`core/mcp_actuators.py`, Hermes actuator path; `PROJECTXY_PERCH_CACHE=0`
+to disable) attacks it two ways:
+- **Perceptual-hash validation.** Before the expensive perception, take a **~26ms GDI-`StretchBlt`
+  thumbnail** signature of the screen (GDI downscales on-device and transfers only a 128×72 result, vs
+  ~50ms to copy a full 4K frame via mss — the mss path is the fallback). If it matches a recent capture's
+  signature (mean per-pixel gray dist ≤ `PERCH_EPS`, within `PERCH_TTL`), the screen is unchanged →
+  **return that capture instantly** and restore its element-id map so `click_element` still resolves.
+  **Never stale**: the signature is re-checked live on every call, so a hit means the screen currently
+  looks identical. Measured: repeat/verify capture **~26ms vs ~175–300ms = 7–11× faster**.
+- **Settle-aware speculative prefetch.** After an actuator fires (`press_keys`/`type_text`/`click_element`),
+  a background thread waits for the screen to *settle* (poll the cheap signature until stable, ~0.7s max),
+  then pre-computes the full perception into the cache. The model's next “capture to verify” then overlaps
+  its own thinking and returns warm (~27ms). Best-effort: on a churning screen it simply misses and the
+  next capture falls back to a normal one — no harm, no staleness.
+Safety/limits: transparent to the agent (no behavior/reliability change); serialized UIA walks via a lock
+with double-checked cache lookup; graceful fallback if numpy/GDI/mss are unavailable (uncached path). Miss
+path cost is unchanged apart from the ~26ms signature. Currently on the Hermes MCP path; the local loop's
+`capture_screen` can adopt the same cache later.
+
 ---
 
 ## 1. Architecture

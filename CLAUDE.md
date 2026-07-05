@@ -130,6 +130,12 @@ Instead of the built-in loop, ProjectXY can be a thin **voice/overlay client of 
   actuators (capture_screen / press_media_key / press_keys / type_text / click_element). `PROJECTXY_
   HERMES_ACTUATORS=1` → passed to Hermes at `session/new` (`config.HERMES_MCP_SERVERS`); launched with
   the repo on `sys.path` so cwd is irrelevant. Hermes calls them as `mcp_projectxy_*`.
+- **Speculative Perception Cache** (`mcp_actuators.py`, experimental; `PROJECTXY_PERCH_CACHE=0` off):
+  `capture_screen` first takes a ~26ms GDI-`StretchBlt` screen-signature; an unchanged screen → returns
+  the cached perception instantly (**7–11× faster** repeat/verify captures) and restores the element-id
+  map. **Never stale** (signature re-checked live). After an actuator fires, a background thread settle-
+  waits then prefetches the next perception, so the model's verify-capture overlaps its thinking. Miss
+  path is unchanged bar the signature. Tune `PERCH_EPS`/`PERCH_TTL`; see design §0 SPC entry.
 - **Approvals:** Hermes `session/request_permission` is routed to ProjectXY's visual+spoken confirm
   (§9) — safe actions auto-run, edits/dangerous commands prompt. `PROJECTXY_HERMES_AUTO_APPROVE=1` bypasses.
 - **Self-heal (wedge/stuck-queue fix):** `session/cancel` does NOT reliably unwind a turn deep in tool
