@@ -1,8 +1,12 @@
 // Bridge for both windows (orb + app).
-const { contextBridge, ipcRenderer, clipboard } = require('electron');
+const { contextBridge, ipcRenderer, clipboard, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('overlay', {
   copyText: (text) => clipboard.writeText(String(text ?? '')),           // app: copy a chat message
+  // real filesystem path of a picked <input type=file> file (voice-clone Browse…)
+  getFilePath: (file) => {
+    try { return webUtils.getPathForFile(file); } catch (e) { return (file && file.path) || ''; }
+  },
   onHotkey: (cb) => ipcRenderer.on('hotkey', (_e, name) => cb(name)),   // orb
   setClickThrough: (through) => ipcRenderer.send('set-click-through', through), // orb
   toggleApp: () => ipcRenderer.send('toggle-app'),

@@ -106,6 +106,7 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
   (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER it first (a moderngl
   standalone context → PNG, then look) — shipping shaders unseen produced junk once. Keep them seam-free
   (Cartesian noise or `sin(a*N)`, not raw `atan`).
+- **Panel visuals: verify with the Playwright screenshot harness before shipping** (same rule as orbs). Stub `window.overlay` in preload, load `app.html` headlessly against the live core, screenshot every state (base/chat/settings/memory/confirm/heard/wide). A `hidden`-attribute vs CSS `display` conflict won't show up any other way.
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
   char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
   once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:

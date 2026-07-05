@@ -64,21 +64,21 @@ function handle(m) {
 
 // Transient toast for what the open mic heard but did NOT act on (attention gate) —
 // keeps trust ("did it hear me?") without polluting the chat history.
-let heardTimer = null;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let heardTimer = null, heardHideTimer = null;
 function showHeard(m) {
-  let el = document.getElementById('heardtoast');
-  if (!el) {
-    el = document.createElement('div'); el.id = 'heardtoast';
-    el.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);' +
-      'background:rgba(40,44,52,.92);color:#cfd6e4;padding:6px 14px;border-radius:16px;' +
-      'font-size:12px;max-width:70%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
-      'z-index:99;pointer-events:none;transition:opacity .4s;';
-    document.body.appendChild(el);
-  }
-  el.textContent = m.addressed ? `“${m.text}”` : `heard (ignored — say “Jarvis”): “${m.text}”`;
+  const el = $('heardtoast');
+  clearTimeout(heardTimer); clearTimeout(heardHideTimer);
+  el.hidden = false;
+  el.classList.toggle('addressed', !!m.addressed);
+  el.innerHTML = m.addressed
+    ? `<span class="ht-ico">🎙</span><span>“${esc(m.text)}”</span>`
+    : `<span class="ht-ico">🔇</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`;
   el.style.opacity = '1';
-  if (heardTimer) clearTimeout(heardTimer);
-  heardTimer = setTimeout(() => { el.style.opacity = '0'; }, 3500);
+  heardTimer = setTimeout(() => {
+    el.style.opacity = '0';
+    heardHideTimer = setTimeout(() => { el.hidden = true; }, 450);
+  }, 3500);
 }
 
 // ---- state → UI ----
@@ -92,7 +92,8 @@ function updateUI() {
   pill.textContent = label; pill.className = 'statepill ' + cls;
 
   const lb = $('listen');
-  $('listen-label').textContent = listening ? 'Stop listening' : 'Start listening';
+  $('listen-label').textContent = listening ? 'Listening' : 'Listen';
+  lb.title = listening ? 'Stop the open mic' : 'Start the open mic';
   lb.classList.toggle('on', listening);
 
   $('interrupt').disabled = !(speaking || agentState === 'active');
@@ -134,8 +135,40 @@ function appendAssistant(t) { if (viewing !== null) return; if (!curAssistant) a
 function finalizeAssistant(t) { if (viewing !== null) return; if (curAssistant && !curAssistant.textContent.trim() && t) curAssistant.textContent = t; curAssistant = null; }
 function addSystem(text, kind) {
   if (viewing !== null) return;
-  const d = document.createElement('div'); d.className = 'msg system ' + (kind || ''); d.textContent = text;
+  if (kind) { addActivity(text, kind); return; }   // action-status lines collapse into one block
+  const d = document.createElement('div'); d.className = 'msg system'; d.textContent = text;
   chat().appendChild(d); refreshEmpty(); scroll();
+}
+// Consecutive action lines ("running: …", "done: …") used to spam the chat one centered
+// line each. They now collapse into ONE quiet pill — latest step + a count — that expands
+// to the full step list on click. Any normal message ends the group; the next task starts a new one.
+function addActivity(text, kind) {
+  let g = chat().lastElementChild;
+  if (!g || !g.classList.contains('activity')) {
+    g = document.createElement('div'); g.className = 'activity';
+    const line = document.createElement('button'); line.className = 'activity-line';
+    line.title = 'Show all steps';
+    const spin = document.createElement('span'); spin.className = 'aspin';
+    const done = document.createElement('span'); done.className = 'adone'; done.textContent = '✓';
+    const at = document.createElement('span'); at.className = 'atext';
+    const ac = document.createElement('span'); ac.className = 'acount';
+    line.append(spin, done, at, ac);
+    line.onclick = () => g.classList.toggle('open');
+    const steps = document.createElement('div'); steps.className = 'activity-steps';
+    g.append(line, steps);
+    chat().appendChild(g);
+  }
+  const steps = g.querySelector('.activity-steps');
+  const st = document.createElement('div'); st.textContent = text;
+  if (kind === 'error') st.className = 'st-error';
+  else if (kind === 'done') st.className = 'st-done';
+  steps.appendChild(st);
+  g.querySelector('.atext').textContent = text;
+  const n = steps.children.length;
+  g.querySelector('.acount').textContent = n > 1 ? `${n} steps` : '';
+  g.classList.toggle('done', ['done', 'stopped', 'canceled', 'killed', 'error'].includes(kind));
+  g.classList.toggle('error', kind === 'error');
+  refreshEmpty(); scroll();
 }
 function renderTurns(turns) {
   chat().innerHTML = ''; curAssistant = null;
@@ -332,6 +365,8 @@ function renderCaps(m) {
 // ---- confirm ----
 function onConfirm(m) {
   confirmId = m.id; $('confirm-q').textContent = m.question;
+  $('confirm-title').textContent = m.danger ? '⚠ Dangerous action' : 'Confirm action';
+  $('confirm-hint').classList.toggle('hidden', !listening);   // voice yes/no works with the mic open
   $('confirm').classList.toggle('danger', !!m.danger);
   $('confirm').classList.remove('hidden');
   window.overlay.showApp();
@@ -364,10 +399,36 @@ $('typebox').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault()
 
 $('listen').onclick = () => send({ type: 'listen_toggle' });   // Start/Stop listening (reflects state)
 $('interrupt').onclick = () => send({ type: 'kill' });          // stop current speech/turn
-$('clear').onclick = () => send({ type: 'clear_history' });     // "New chat" — starts a fresh session
-$('newchat').onclick = () => send({ type: 'clear_history' });
-$('gear').onclick = () => $('settings').classList.toggle('hidden');
+$('newchat').onclick = () => send({ type: 'clear_history' });   // "New chat" — starts a fresh session
+$('newchattop').onclick = () => send({ type: 'clear_history' });
 $('sidetoggle').onclick = () => $('sidebar').classList.toggle('collapsed');
+
+// Full-page views (Settings / Memory) replace the chat — one open at a time, Esc closes.
+function showPage(id) {
+  for (const p of ['settings', 'memory']) $(p).classList.toggle('hidden', p !== id);
+  $('gear').classList.toggle('active', id === 'settings');
+  $('membtn').classList.toggle('active', id === 'memory');
+  if (id === 'memory') send({ type: 'get_memory' });
+}
+$('gear').onclick = () => showPage($('settings').classList.contains('hidden') ? 'settings' : null);
+$('settingsclose').onclick = () => showPage(null);
+$('memoryclose').onclick = () => showPage(null);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('confirm').classList.contains('hidden')) showPage(null);
+});
+
+// Empty-state suggestion chips — one click sends the example ask (same path as typing it).
+document.querySelectorAll('.chip').forEach((c) => { c.onclick = () => send({ type: 'text', text: c.dataset.ask }); });
+
+// Voice-clone file picker (no more pasting paths by hand).
+$('clonebrowse').onclick = () => $('clonefile').click();
+$('clonefile').onchange = () => {
+  const f = $('clonefile').files[0];
+  if (!f) return;
+  const p = (window.overlay.getFilePath && window.overlay.getFilePath(f)) || f.path || '';
+  if (p) $('clonepath').value = p;
+  if (!$('clonename').value.trim()) $('clonename').value = f.name.replace(/\.[^.]+$/, '');
+};
 $('bg').onclick = () => window.overlay.hideOverlay();                       // run in background
 $('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
 window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
@@ -378,7 +439,7 @@ let orbShown = true;
 $('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
 function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Show orb'; }
 window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
-$('membtn').onclick = () => { const m = $('memory'); m.classList.toggle('hidden'); if (!m.classList.contains('hidden')) send({ type: 'get_memory' }); };
+$('membtn').onclick = () => showPage($('memory').classList.contains('hidden') ? 'memory' : null);
 $('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
 $('memprofilesave').onclick = () => send({ type: 'set_profile', value: $('memprofile').value.trim() });
 $('search').oninput = () => renderSessions();

@@ -6,10 +6,14 @@
 </head>
 <body>
   <header id="topbar">
-    <button id="sidetoggle" class="icon-btn" title="Toggle history (Ctrl+Alt+O opens panel)">☰</button>
+    <button id="sidetoggle" class="icon-btn" title="Toggle history">☰</button>
+    <button id="newchattop" class="icon-btn" title="New chat">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
     <div class="brand"><span class="brand-dot">◐</span> Jarvis</div>
     <div class="topright">
-      <button id="membtn" class="icon-btn" title="Memory — what the agent has learned"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 11v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></button>
+      <button id="membtn" class="icon-btn" title="Memory — what Jarvis has learned"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v6c0 1.7 3.1 3 7 3s7-1.3 7-3V5"/><path d="M5 11v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg></button>
+      <button id="gear" class="icon-btn" title="Settings"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
       <span id="statepill" class="statepill idle">Idle</span>
       <span id="conn" class="conn off">connecting…</span>
     </div>
@@ -34,142 +38,192 @@
       <main id="chatwrap">
         <div id="empty" class="empty">
           <div class="empty-orb">◐</div>
-          <p>Click <b>Start listening</b> below (or the orb) and just talk.</p>
+          <p class="empty-title">Say <b>“Jarvis”</b> — or type below.</p>
+          <div class="empty-chips">
+            <button class="chip" data-ask="What's on my screen?">What's on my screen?</button>
+            <button class="chip" data-ask="Check my Gmail inbox">Check my Gmail inbox</button>
+            <button class="chip" data-ask="What can you do?">What can you do?</button>
+          </div>
+          <p class="empty-keys"><kbd>Ctrl+Alt+J</kbd> talk · <kbd>Ctrl+Alt+.</kbd> stop · <kbd>Ctrl+Alt+P</kbd> pause</p>
         </div>
         <div id="chat"></div>
+        <div id="heardtoast" class="heardtoast" hidden></div>
       </main>
 
       <div id="confirm" class="confirm hidden">
+        <div id="confirm-title" class="confirm-title">Confirm action</div>
         <div id="confirm-q" class="confirm-q"></div>
+        <div id="confirm-hint" class="confirm-hint hidden">🎙 You can answer by voice — say <b>yes</b> or <b>no</b>.</div>
         <div class="confirm-btns">
           <button id="confirm-deny" class="btn">Deny</button>
           <button id="confirm-allow" class="btn danger">Allow</button>
         </div>
       </div>
 
-      <section id="settings" class="settings hidden">
-        <div class="setrow"><label>Brain model</label>
-          <div class="inline"><input id="model" spellcheck="false" /><button class="mini" data-set="model">Set</button></div></div>
-        <div class="setrow"><label>Vision model <span class="muted">(empty = off)</span></label>
-          <div class="inline"><input id="vmodel" spellcheck="false" /><button class="mini" data-set="vmodel">Set</button></div></div>
-        <div class="setrow"><label>Reasoning effort <span class="muted">(lower = faster)</span></label>
-          <select id="effort">
-            <option value="low">low (fastest)</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="xhigh">xhigh (smartest)</option>
-          </select></div>
-        <label class="chk"><input type="checkbox" id="shadow" /><span>Preview actions before running</span></label>
-        <label class="chk risky"><input type="checkbox" id="actions" /><span>Enable desktop control (click / type / run)<small>⚠ Lets Jarvis move your mouse, type, and run commands on this computer.</small></span></label>
-        <label class="chk"><input type="checkbox" id="hermes" /><span>Use Hermes brain <span class="muted">(experimental — routes to Hermes Agent)</span></span></label>
-        <label class="chk"><input type="checkbox" id="bargein" /><span>Let me talk over the assistant <span class="muted">(barge-in — best with headphones)</span></span></label>
-        <div class="setrow"><label>Attention</label>
-          <select id="attention">
-            <option value="smart">Smart — say “Jarvis” (ignores videos &amp; room talk)</option>
-            <option value="always">Always answer — respond to everything heard</option>
-          </select></div>
-        <div class="setrow"><label>Orb</label>
-          <div class="inline">
-            <select id="orbdesign">
-              <option value="plasma">Plasma</option>
-              <option value="aurora">Aurora</option>
-              <option value="halo">Halo</option>
-              <option value="pulse">Pulse</option>
-              <option value="constellation">Constellation</option>
-              <option value="vortex">Vortex</option>
-              <option value="ripple">Ripple</option>
-              <option value="flame">Flame</option>
-              <option value="crystal">Crystal</option>
-              <option value="hologram">Hologram ✨</option>
-              <option value="nova">Nova ✨</option>
-              <option value="hud">HUD ✨</option>
-              <option value="molten">Molten ✨</option>
-              <option value="singularity">Singularity ✨</option>
-            </select>
-            <button id="orbtoggle" class="mini">Hide orb</button>
-          </div></div>
-        <div class="setrow"><label>Orb color <span class="muted" id="orbcolorhint"></span></label>
-          <div class="inline">
-            <input type="color" id="orbcolor" value="#33ccff" title="pick your orb color"
-                   style="width:46px;height:28px;padding:2px;border:1px solid var(--line,#ccc);border-radius:6px;cursor:pointer;flex:none" />
-            <button id="orbcolorreset" class="mini">Reset to default</button>
-          </div></div>
-        <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
-          <select id="ttsengine">
-            <option value="chatterbox">Chatterbox — most natural, cloneable</option>
-            <option value="kokoro">Kokoro — fast, lightweight</option>
-          </select></div>
-        <div class="setrow" id="clonerow"><label>Cloned voice <span class="muted">(Chatterbox)</span></label>
-          <div class="inline"><select id="clonevoice"></select><button id="cloneremove" class="mini">✕</button></div></div>
-        <div class="setrow" id="cloneaddrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
-          <div class="inline">
-            <input id="clonename" type="text" placeholder="name" style="max-width:130px" />
-            <input id="clonepath" type="text" placeholder="C:\path\to\voice.m4a" />
-            <button id="cloneadd" class="mini">Add</button>
-          </div></div>
-        <div class="setrow" id="voicerow"><label>Voice</label>
-          <select id="ttsvoice"></select></div>
-        <div class="setrow" id="speedrow"><label>Speed</label>
-          <select id="ttsspeed">
-            <option value="0.8">0.8× — slower</option>
-            <option value="0.9">0.9×</option>
-            <option value="1">1.0× — normal</option>
-            <option value="1.1">1.1×</option>
-            <option value="1.25">1.25× — faster</option>
-            <option value="1.5">1.5× — fastest</option>
-          </select></div>
-        <div class="setrow" id="effectrow"><label>Voice effect</label>
-          <select id="ttseffect"></select></div>
-        <div class="setrow"><label>Recognition engine <span class="muted" id="sttenghint"></span></label>
-          <select id="sttengine">
-            <option value="parakeet">Parakeet — best for accents</option>
-            <option value="whisper">Whisper Large V3 Turbo</option>
-          </select></div>
-        <div class="setrow" id="sttdevicerow"><label>Speech recognition <span class="muted" id="stthint"></span></label>
-          <select id="sttdevice">
-            <option value="auto">Auto — GPU if available</option>
-            <option value="gpu">GPU (accurate, large model)</option>
-            <option value="cpu">CPU (fast, small model)</option>
-          </select></div>
-        <div class="setrow"><label>Screen OCR <span class="muted" id="ocrhint"></span></label>
-          <select id="ocrdevice">
-            <option value="auto">Auto — GPU if available</option>
-            <option value="gpu">GPU</option>
-            <option value="cpu">CPU</option>
-          </select></div>
-        <div class="setrow"><label>Power</label>
-          <div class="inline">
-            <button id="bg" class="mini"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Run in background</button>
-            <button id="off" class="mini danger-mini">⏻&nbsp; Turn off</button>
-          </div></div>
-        <div id="caps" class="caps"></div>
-        <div class="hint">Click orb / <b>Ctrl+Alt+J</b> — talk &nbsp;·&nbsp; <b>Ctrl+Alt+.</b> — interrupt &nbsp;·&nbsp; <b>Ctrl+Alt+P</b> — pause/resume &nbsp;·&nbsp; <b>Ctrl+Alt+O</b> — this panel</div>
+      <section id="settings" class="page hidden">
+        <div class="page-head">
+          <h2>Settings</h2>
+          <button id="settingsclose" class="icon-btn" title="Close (Esc)">✕</button>
+        </div>
+        <div class="page-body">
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg> Listening</h3>
+            <div class="setrow"><label>Attention</label>
+              <select id="attention">
+                <option value="smart">Smart — say “Jarvis” (ignores videos &amp; room talk)</option>
+                <option value="always">Always answer — respond to everything heard</option>
+              </select></div>
+            <label class="chk"><input type="checkbox" id="bargein" /><span>Let me talk over the assistant <span class="muted">(barge-in — best with headphones)</span></span></label>
+            <div class="setrow"><label>Recognition engine <span class="muted" id="sttenghint"></span></label>
+              <select id="sttengine">
+                <option value="parakeet">Parakeet — best for accents</option>
+                <option value="whisper">Whisper Large V3 Turbo</option>
+              </select></div>
+            <div class="setrow" id="sttdevicerow"><label>Recognition device <span class="muted" id="stthint"></span></label>
+              <select id="sttdevice">
+                <option value="auto">Auto — GPU if available</option>
+                <option value="gpu">GPU (accurate, large model)</option>
+                <option value="cpu">CPU (fast, small model)</option>
+              </select></div>
+          </div>
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></svg> Voice</h3>
+            <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
+              <select id="ttsengine">
+                <option value="chatterbox">Chatterbox — most natural, cloneable</option>
+                <option value="kokoro">Kokoro — fast, lightweight</option>
+              </select></div>
+            <div class="setrow" id="clonerow"><label>Cloned voice <span class="muted">(Chatterbox)</span></label>
+              <div class="inline"><select id="clonevoice"></select><button id="cloneremove" class="mini" title="Remove this clone">✕</button></div></div>
+            <div class="setrow" id="cloneaddrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
+              <div class="inline">
+                <input id="clonename" type="text" placeholder="Name" style="max-width:130px" />
+                <input id="clonepath" type="text" placeholder="Pick a short voice clip…" />
+                <input id="clonefile" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg" hidden />
+                <button id="clonebrowse" class="mini">Browse…</button>
+                <button id="cloneadd" class="mini primary-mini">Add</button>
+              </div></div>
+            <div class="setrow" id="voicerow"><label>Voice</label>
+              <select id="ttsvoice"></select></div>
+            <div class="setrow" id="speedrow"><label>Speed</label>
+              <select id="ttsspeed">
+                <option value="0.8">0.8× — slower</option>
+                <option value="0.9">0.9×</option>
+                <option value="1">1.0× — normal</option>
+                <option value="1.1">1.1×</option>
+                <option value="1.25">1.25× — faster</option>
+                <option value="1.5">1.5× — fastest</option>
+              </select></div>
+            <div class="setrow" id="effectrow"><label>Voice effect</label>
+              <select id="ttseffect"></select></div>
+          </div>
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.4-3 5.7V17a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-2.3C6.2 13.4 5 11.4 5 9a7 7 0 0 1 7-7zM9 21h6"/></svg> Brain</h3>
+            <div class="setrow"><label>Model</label>
+              <div class="inline"><input id="model" spellcheck="false" /><button class="mini" data-set="model">Set</button></div></div>
+            <div class="setrow"><label>Vision model <span class="muted">(empty = off)</span></label>
+              <div class="inline"><input id="vmodel" spellcheck="false" /><button class="mini" data-set="vmodel">Set</button></div></div>
+            <div class="setrow"><label>Reasoning effort <span class="muted">(lower = faster)</span></label>
+              <select id="effort">
+                <option value="low">low (fastest)</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh (smartest)</option>
+              </select></div>
+            <label class="chk"><input type="checkbox" id="hermes" /><span>Use Hermes brain <span class="muted">(experimental — routes to Hermes Agent)</span></span></label>
+          </div>
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Actions &amp; safety</h3>
+            <label class="chk"><input type="checkbox" id="shadow" /><span>Preview actions before running</span></label>
+            <label class="chk risky"><input type="checkbox" id="actions" /><span>Enable desktop control (click / type / run)<small>⚠ Lets Jarvis move your mouse, type, and run commands on this computer.</small></span></label>
+          </div>
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/></svg> Orb</h3>
+            <div class="setrow"><label>Design</label>
+              <div class="inline">
+                <select id="orbdesign">
+                  <option value="plasma">Plasma</option>
+                  <option value="aurora">Aurora</option>
+                  <option value="halo">Halo</option>
+                  <option value="pulse">Pulse</option>
+                  <option value="constellation">Constellation</option>
+                  <option value="vortex">Vortex</option>
+                  <option value="ripple">Ripple</option>
+                  <option value="flame">Flame</option>
+                  <option value="crystal">Crystal</option>
+                  <option value="hologram">Hologram ✨</option>
+                  <option value="nova">Nova ✨</option>
+                  <option value="hud">HUD ✨</option>
+                  <option value="molten">Molten ✨</option>
+                  <option value="singularity">Singularity ✨</option>
+                </select>
+                <button id="orbtoggle" class="mini">Hide orb</button>
+              </div></div>
+            <div class="setrow"><label>Color <span class="muted" id="orbcolorhint"></span></label>
+              <div class="inline">
+                <input type="color" id="orbcolor" value="#33ccff" title="Pick your orb color" class="colorwell" />
+                <button id="orbcolorreset" class="mini">Reset to default</button>
+              </div></div>
+          </div>
+
+          <div class="card">
+            <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg> System</h3>
+            <div class="setrow"><label>Screen OCR <span class="muted" id="ocrhint"></span></label>
+              <select id="ocrdevice">
+                <option value="auto">Auto — GPU if available</option>
+                <option value="gpu">GPU</option>
+                <option value="cpu">CPU</option>
+              </select></div>
+            <div class="setrow"><label>Health</label>
+              <div id="caps" class="caps"></div></div>
+            <div class="setrow"><label>Power</label>
+              <div class="inline">
+                <button id="bg" class="mini"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Run in background</button>
+                <button id="off" class="mini danger-mini">⏻&nbsp; Turn off</button>
+              </div></div>
+            <div class="hint">Click orb / <b>Ctrl+Alt+J</b> — talk &nbsp;·&nbsp; <b>Ctrl+Alt+.</b> — interrupt &nbsp;·&nbsp; <b>Ctrl+Alt+P</b> — pause/resume &nbsp;·&nbsp; <b>Ctrl+Alt+O</b> — this panel</div>
+          </div>
+
+        </div>
       </section>
 
-      <section id="memory" class="memdrawer hidden">
-        <div class="memhead">
-          <label class="chk"><input type="checkbox" id="memtoggle" /><span>Memory (recall + auto-learn)</span></label>
+      <section id="memory" class="page hidden">
+        <div class="page-head">
+          <h2>Memory</h2>
           <span id="memcounts" class="muted"></span>
+          <label class="chk memswitch"><input type="checkbox" id="memtoggle" /><span>Recall + auto-learn</span></label>
+          <button id="memoryclose" class="icon-btn" title="Close (Esc)">✕</button>
         </div>
-        <div class="memgroup"><h4>Profile <span class="muted">(what Jarvis always remembers about you — editable)</span></h4>
-          <textarea id="memprofile" rows="2" placeholder="Synthesized from your facts by the background 'dreaming' pass — edit freely."></textarea>
-          <button id="memprofilesave" class="mini">Save profile</button></div>
-        <div class="memgroup"><h4>Facts</h4><div id="memfacts" class="memlist"></div></div>
-        <div class="memgroup"><h4>Lessons</h4><div id="memlessons" class="memlist"></div></div>
-        <div class="memgroup"><h4>Skills</h4><div id="memskills" class="memlist"></div></div>
+        <div class="page-body">
+          <div class="card wide">
+            <h3>Profile <span class="muted">(what Jarvis always remembers about you — editable)</span></h3>
+            <textarea id="memprofile" rows="2" placeholder="Synthesized from your facts by the background 'dreaming' pass — edit freely."></textarea>
+            <div><button id="memprofilesave" class="mini primary-mini">Save profile</button></div>
+          </div>
+          <div class="card"><h3>Facts</h3><div id="memfacts" class="memlist"></div></div>
+          <div class="card"><h3>Lessons</h3><div id="memlessons" class="memlist"></div></div>
+          <div class="card wide"><h3>Skills</h3><div id="memskills" class="memlist"></div></div>
+        </div>
       </section>
 
       <div id="composer">
-        <input id="typebox" placeholder="Type a message (or just talk)…" spellcheck="true"
-               aria-label="Type a message" />
-        <button id="sendbtn" class="mini" title="Send (Enter)">Send</button>
-      </div>
-
-      <div id="controls">
-        <button id="listen" class="primary"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg><span id="listen-label">Start listening</span></button>
-        <button id="interrupt" class="ctl" disabled>■ Interrupt</button>
-        <button id="clear" class="ctl">Clear</button>
-        <button id="gear" class="ctl icon" title="Settings">⚙</button>
+        <button id="listen" class="micbtn" title="Start / stop the open mic">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg>
+          <span id="listen-label">Listen</span>
+        </button>
+        <input id="typebox" placeholder="Type a message (or just talk)…" spellcheck="true" aria-label="Type a message" />
+        <button id="sendbtn" class="sendbtn" title="Send (Enter)">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/></svg>
+        </button>
+        <button id="interrupt" class="stopbtn" disabled title="Stop the current reply / task (Ctrl+Alt+.)">
+          <svg class="ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span>Stop</span>
+        </button>
       </div>
     </div>
   </div>

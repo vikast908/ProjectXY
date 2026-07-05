@@ -165,6 +165,45 @@ A max-effort review fixed 15 correctness/robustness findings + a cleanup cluster
 - **Pending / deferred:** see `roadmap.md` — Gmail email skill, the **four-store memory system**
   (§12), a CUDA torch build (GPU present, torch is CPU-only), stronger action-turn model, silero-vad.
 
+### Update — 2026-07-05 (control-panel UI/UX overhaul — information-architecture first-principles)
+
+Full restructuring of the panel (`app.html` / `app.css` / `app.js`) around the panel's ranked
+jobs: glanceable trust > read conversation > quick actions > confirms > sessions > memory > settings.
+
+- **Settings is a full page, not a drawer** (`.page` overlay replacing the chat area; `#settings`
+  with `class="page"`; `#settingsclose` / Esc closes). Six grouped `.card` elements in a responsive
+  `repeat(auto-fit,minmax(340px,1fr))` grid: **Listening** (attention, barge-in, STT engine/device)
+  · **Voice** (TTS engine, clones, voice/speed/effect) · **Brain** (model, vision model, effort,
+  Hermes) · **Actions & safety** (shadow, desktop-control risky toggle) · **Orb** (design, color)
+  · **System** (OCR, health pills, power, hotkey hints). Same applies to **Memory**, which is also a
+  full page (`#memory`, `class="page"`). `showPage(id)` in `app.js` manages both — one open at a
+  time; gear/memory topbar buttons get `.active` state; Esc always closes.
+- **One composer bar** replaces the old composer+controls stack: mic toggle (`#listen`, pulsing icon
+  when on, label "Listen"/"Listening") + typebox + icon Send (`#sendbtn`) + red Stop (`#interrupt`,
+  enabled only while speaking/active). The redundant Clear button is gone; a ✚ new-chat icon-button
+  (`#newchattop`) is added to the topbar for users with the sidebar collapsed.
+- **Activity grouping** (`addActivity` in `app.js`, `.activity` CSS): consecutive action-status
+  lines ("running:…" / "done:…") collapse into one pill — spinner while running (`.aspin`), ✓ when
+  settled (`.adone`), latest step text + "N steps" count (`.acount`); click the pill to expand the
+  full step list (`.activity-steps`). Errors tint the pill red (`.activity.error`).
+- **Empty state** (`#empty`): orb glyph + 'Say "Jarvis" — or type below.' + three `.chip` buttons
+  that send real asks ("What's on my screen?" / "Check my Gmail inbox" / "What can you do?") +
+  `<kbd>` hotkey hints. Chips wire to `send({type:'text', text:…})` directly.
+- **Heard toast** is a themed pill in the chat area (`#heardtoast`, `.heardtoast` CSS, HTML
+  `hidden` attribute with explicit `.heardtoast[hidden]{display:none}` override): 🔇 "heard — say
+  'Jarvis' to talk to me: '…'" for ignored speech, 🎙 for addressed; content HTML-escaped via
+  `esc()`; auto-fades after 3.5s.
+- **Confirm modal upgrades**: `#confirm-title` (mono uppercase, "Confirm action" / "⚠ Dangerous
+  action" in red for `m.danger`; `.confirm.danger` class); `#confirm-hint` (voice-hint pill, shown
+  only while `listening`): "🎙 You can answer by voice — say yes or no."
+- **Voice-clone Browse… button**: hidden `<input id="clonefile" type="file">` + `#clonebrowse` click
+  triggers it; `overlay.getFilePath` (`webUtils.getPathForFile` in `preload.js`, file.path fallback)
+  gives the real filesystem path; `clonename` auto-fills from the filename sans extension.
+- **Verification:** all states (base/chat/settings/memory/confirm/heard/wide) were screenshot-verified
+  headlessly via Playwright + a stubbed `window.overlay` preload against the live core — the panel
+  equivalent of the orb "never author visuals blind" rule. The `hidden`-attribute bug
+  (`.heardtoast[hidden]` was being overridden by `.heardtoast{display:…}`) was caught this way.
+
 ### Update — 2026-07-05 (panel UI/UX pass + standards codified in §10)
 
 Two panel polish passes plus a formal, code-bound design-system section:
@@ -712,8 +751,8 @@ CTAs/brand. **Do** pick from this scale; **Don't** reintroduce 10 / 10.5 / 11.5 
 **Spacing** — target **4px scale for all new work: 4 · 8 · 12 · 16 · 20 · 24 · 32**. Legacy off-scale
 values (9 / 11 / 13 / 22px) predate the scale — don't propagate them. **Radius:** 7 chips · 9
 inputs/small buttons · 12 primary & `.ctl` · 14 bubbles · 16 modal · 999 pills. **Layout constants:**
-`--content-max:900px`, sidebar 250px fixed, default window 860×640 (`main.js`), drawers `max-height`
-52vh (settings) / 56vh (memory).
+`--content-max:900px`, sidebar 250px fixed, default window 860×640 (`main.js`). Settings and Memory
+are **full-page overlays** (`.page{position:absolute;inset:0;z-index:6}`) — no drawer max-height.
 
 **Motion** — 120–180ms for control feedback, 250ms for state pills; `ease-out` for entrances. If motion
 grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefers-reduced-motion` (10.4).
@@ -721,11 +760,12 @@ grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefer
 ### 10.2 Layout, spacing & responsiveness
 
 - **Frame:** fixed 250px sidebar + fluid main column; header and control bar are full-width bands.
-- **Readable column (load-bearing on wide/maximized windows):** chat, controls, and drawer rows are
+- **Readable column (load-bearing on wide/maximized windows):** chat and the composer are
   capped to `--content-max` and centered — `padding-inline: max(base, calc((100% - var(--content-max))/2))`
-  on `#chat`/`#controls`, `max-width` + centering on `.settings > *`/`.memdrawer > *`. Without this,
-  `.msg{max-width:74%}` fans bubbles to both edges. The cap collapses to the base inset below ~900px, so
-  the 860px default is unchanged. **Do** keep new full-width regions inside this column.
+  on `#chat`/`#composer`. Settings and Memory pages use their own `padding` inside `.page-body`
+  (responsive card grid). Without the cap, `.msg{max-width:74%}` fans bubbles to both edges. The cap
+  collapses to the base inset below ~900px, so the 860px default is unchanged. **Do** keep new
+  full-width regions inside this column.
 - **Buttons never wrap to a 2nd line:** `white-space:nowrap` on `.primary`/`.ctl`/`.mini`/`.btn`/
   `.newchat`/`.icon-btn`; size dropdowns to content (see `#orbdesign`), don't let a `width:100%` control
   eat a shared `.inline` row.
@@ -739,12 +779,13 @@ grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefer
   14 → meta 11/mono. One primary action per surface (`.primary`); everything else is `.ctl`/`.mini`.
 - **Reading pattern:** the top bar is an F/Z anchor — brand top-left, system status (state pill + conn)
   top-right; primary action bottom-left of the control bar where the thumb/eye lands.
-- **Gestalt:** group with **common region** (cards/drawers: `.settings`, `.memdrawer`, `.sess`,
+- **Gestalt:** group with **common region** (cards: `.card` in `.page-body`, `.sess`,
   `.chk.risky`) and **proximity** (the 4px spacing scale). Related control + button share one `.inline`
   row.
-- **Progressive disclosure:** the primary surface stays calm — chat + one CTA. Config hides behind the
-  **gear** (`#settings`), memory behind the **🧠 drawer** (`#memory`), past chats in the collapsible
-  sidebar. Advanced/rare controls (models, effort, vision) live in the drawer, not the main view.
+- **Progressive disclosure:** the primary surface stays calm — chat + one composer bar. Config hides
+  behind the **gear** (opens `#settings` full page), memory behind the **memory icon** (opens `#memory`
+  full page), past chats in the collapsible sidebar. Advanced/rare controls (models, effort, vision)
+  live in the Settings page's grouped cards, not the main view.
 
 ### 10.4 Motion, micro-interactions & system feedback
 
@@ -754,12 +795,16 @@ grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefer
   any new animation must be covered by it.
 - **Micro-interactions (shipped):** copy chip `⧉ → ✓` on click; model **Set** button lights up while an
   edit is unsaved → flashes "Saved ✓"; state pill pulses while speaking; orb reacts on input.
-- **System feedback = inline + ambient + spoken, not toasts.** Action/turn outcomes render as centered
-  `.msg.system` lines keyed by status (`done`/`error`/`stopped`/`canceled`/`killed`/`preview` via
-  `addSystem(text, kind)`); live status shows in the state pill + orb; destructive results are also
-  **spoken**. **We do not use skeleton screens** — the loading model is **token streaming**
-  (`assistant_delta`) + orb "thinking"/"speaking" state (see 10.9). Connection issues surface as
-  `.conn.off "offline"`; the overlay auto-reconnects (~1s).
+- **System feedback = inline + ambient + spoken, not toasts.** Turn outcomes use `addSystem(text,
+  kind)`. Non-action statuses render as centered `.msg.system` lines keyed by status
+  (`done`/`error`/`stopped`/`canceled`/`killed`/`preview`). **Action-status lines** (`running:`/`done:`
+  from tool calls) are collapsed into a single `.activity` pill by `addActivity()` — spinner while
+  running, ✓ when settled, click to expand the full step list (`.activity-steps`). The **heard toast**
+  (`#heardtoast`, `.heardtoast`) is a floating pill in the chat area for open-mic speech that didn't
+  start a turn. Live status shows in the state pill + orb; destructive results are also **spoken**.
+  **We do not use skeleton screens** — the loading model is **token streaming** (`assistant_delta`) +
+  orb "thinking"/"speaking" state (see 10.9). Connection issues surface as `.conn.off "offline"`;
+  the overlay auto-reconnects (~1s).
 - **Input tolerance:** local list filtering (`#search`) and dirty-tracking are cheap → no debounce
   needed; the real "debounce" is speech-side (VAD endpoint ~600ms, 10.9). Inputs are forgiving (model
   IDs trimmed; STT `initial_prompt` absorbs mishears; Whisper near-silence hallucinations gated by VAD).
@@ -779,11 +824,13 @@ grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefer
 | `.msg` | user / assistant / system | shows `.copy` | — | — | text selectable |
 | `.sess` | rest | bg | ⚠ not focusable | `.active` (accent bar) | `.sess-del` on hover |
 
-**Page-level states:** **Empty/day-one** (`#empty` — orb + "Click *Start listening* … and just talk",
-the onboarding CTA) · **Ideal** (populated chat, centered column) · **Viewing past** (read-only banner +
-Resume) · **Disconnected** (`.conn.off`, auto-reconnect) · **Consent** (confirm modal, 10.11) ·
-**Partial** (missing avatar/title → session falls back to first line / "Earlier conversation"). New
-screens must define all of these before they're "done."
+**Page-level states:** **Empty/day-one** (`#empty` — orb glyph + 'Say "Jarvis" — or type below.' +
+three `.chip` suggestion buttons + `<kbd>` hotkey hints) · **Ideal** (populated chat, centered column)
+· **Settings** (`#settings.page` full-page overlay, card grid, gear gets `.active`) · **Memory**
+(`#memory.page` full-page overlay, membtn gets `.active`) · **Viewing past** (read-only banner +
+Resume) · **Disconnected** (`.conn.off`, auto-reconnect) · **Consent** (confirm modal with title,
+voice hint, 10.11) · **Partial** (missing avatar/title → session falls back to first line /
+"Earlier conversation"). New screens must define all of these before they're "done."
 
 ### 10.6 Accessibility (WCAG AA baseline)
 
@@ -791,10 +838,10 @@ screens must define all of these before they're "done."
   (the floor), accent/warn on their backgrounds ≥4.5:1. **Don't** use `--ink-faint` on tinted
   backgrounds without re-checking.
 - **Never color alone:** pair color with text/glyph. Met by state pill (label), conn (text), system
-  errors (`error:` prefix). **Open gap:** `.cap` on/off is color-only — add a ✓/○ glyph.
+  errors (`error:` prefix), and `.cap` pills which now carry ✓/○ glyphs (shipped).
 - **Keyboard:** `:focus-visible` accent ring on all buttons/inputs/checkboxes; tab order follows DOM.
-  **Open gap:** `.sess` rows are `<div onclick>` — not focusable/operable; a real fix needs
-  `tabindex="0"` + Enter/Space handlers (+ modal focus trap for `#confirm`).
+  `.sess` rows carry `tabindex="0"` + Enter/Space/Delete handlers (shipped). `#confirm` has a focus
+  trap: Tab cycles Deny⇄Allow, Esc = deny (shipped).
 - **Motor:** desktop mouse targets ≥24px (WCAG 2.5.8) — met (`.icon-btn` 34px). 44px is the touch
   guideline; N/A while there's no touch surface.
 - **Screen-reader/semantics:** use real elements (`<header>/<aside>/<main>/<section>/<button>` — already
@@ -862,10 +909,13 @@ The agent can click/type/run on the user's machine, so consent is a first-class 
   card **+ confirm-on-enable** dialog. **Shadow/preview** shows each action in plain text (cancelable)
   before it runs.
 - **Destructive actions confirm with a visual button *and* a spoken prompt — never voice-only** (a
-  misheard "yes" is the nightmare case). Buttons are "Deny / Allow", not "OK/Cancel". **With the
-  open mic,** the spoken "…Say yes or no." prompt CAN be answered by voice (`_awaiting_voice_confirm`
-  + `_confirm_from_audio`); "no" wins; echo-suspect and ambiguous transcripts are ignored (panel
-  buttons + 120s deny-timeout always remain active as the authoritative path).
+  misheard "yes" is the nightmare case). The confirm modal (`#confirm`) shows a mono-uppercase
+  `#confirm-title` ("Confirm action" / "⚠ Dangerous action" in red for `m.danger`), a `#confirm-hint`
+  voice-hint pill ("🎙 You can answer by voice — say yes or no.") shown only while `listening`, and
+  Deny / Allow buttons (not "OK/Cancel"). **With the open mic,** the spoken prompt CAN be answered by
+  voice (`_awaiting_voice_confirm` + `_confirm_from_audio`); "no" wins; echo-suspect and ambiguous
+  transcripts are ignored (panel buttons + 120s deny-timeout always remain active as the authoritative
+  path).
 - **Live action feed:** narrate every action in plain language, always — it's both the safety surface
   and what makes autonomy feel trustworthy rather than creepy.
 
@@ -875,6 +925,10 @@ The agent can click/type/run on the user's machine, so consent is a first-class 
   10.1. Target a **two-tier** system as it grows: *primitives* (raw hex) → *semantic* (e.g.
   `--bg-brand`, `--text-danger`) → optional *component* tokens. Migrate the current one-off alpha hexes
   (`#1b3fa014`, `#8fb4ff55`, `#d6435b10/12/14/40`, `#16358a`) into named tokens.
+- **Panel visuals must be verified before shipping** — the same rule as orbs (10.8): use the Playwright
+  + stubbed-`window.overlay` screenshot harness against the live core to see every state (base/chat/
+  settings/memory/confirm/heard/wide) before committing. A `hidden`-attribute override is the kind of
+  bug only a rendered screenshot catches.
 - **Behavior-first:** fix agent behavior in `skills/*.md` before code (they hot-reload); fix look/layout
   in `app.css` (it reloads on overlay restart). Keep this §10 and §0 in sync via the code-truth grep.
 - **Do / Don't (quick gate for any UI change):** ✅ pull from the token scales · one primary action per

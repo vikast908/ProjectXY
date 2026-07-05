@@ -19,8 +19,9 @@ core/      Python service — state machine, brain (OpenRouter) + optional Herme
            {chatterbox,parakeet}_client.py drive isolated engine-worker venvs;
            audio/earcons.py (numpy earcons) + audio/ducking.py (pycaw audio ducking)
 overlay/   Electron UI — two windows: the ambient orb (14 designs + color picker) + a control panel
-           (chat-history sessions; engine/voice/clone/orb config; Attention setting; "Use Hermes brain";
-           Stop/Clear; "heard" toast; "ready — models warmed" line); Tau theme
+           (chat-history sessions; full-page Settings/Memory views; single composer bar with mic/type/
+           send/stop; activity-grouped action pills; "heard" toast pill; suggestion chips on empty state;
+           voice-clone Browse… file picker; "ready — models warmed" line); Tau theme
 skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard,
            help) injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
 scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 (20s health-check,
