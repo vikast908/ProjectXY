@@ -29,7 +29,8 @@ _MD_RULES = [
     (re.compile(r"^\s*[-*•▪◦]\s+", re.M), ""),              # bullet markers
     (re.compile(r"[*`~>•▪◦]"), " "),                        # markdown stragglers (keep # and | — e.g. "C#", "a|b")
 ]
-_HAS_WORD = re.compile(r"[A-Za-z0-9]")
+_HAS_WORD = re.compile(r"\w", re.UNICODE)   # any script (Devanagari etc.), not just A-Za-z0-9 —
+#                                            else a non-Latin reply (e.g. Hindi) is silently dropped
 
 
 def clean_for_speech(text: str) -> str:
@@ -124,7 +125,7 @@ def _ensure_thread() -> None:
         _thread = threading.Thread(target=_run, daemon=True)
         _thread.start()
     if (_player is None or not _player.is_alive()) and _effective_engine() in ("kokoro", "chatterbox"):
-        _player = threading.Thread(target=_play_loop, daemon=True)
+        _player = threading.Thread(target=_play_loop_safe, daemon=True)
         _player.start()
 
 
@@ -224,6 +225,16 @@ def _run() -> None:
             config.dlog(f"[tts] speak error ({backend}): {e}")
             print(f"[tts] speak failed ({backend}): {e}")
         _q.task_done()
+
+
+def _play_loop_safe() -> None:
+    """Run the player; if it ever dies (e.g. audio device error), clear the busy flags so
+    tts.busy() can't get stuck True and permanently gate the mic. It restarts on the next speak()."""
+    try:
+        _play_loop()
+    finally:
+        _synthesizing.clear()
+        _speaking.clear()
 
 
 def _play_loop() -> None:

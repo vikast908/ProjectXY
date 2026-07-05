@@ -207,6 +207,115 @@ const SHADERS = {
     float alpha=clamp(body*edge+rim+core,0.0,1.0);
     gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
+
+  // aurora veil — flowing vertical curtains of light (northern-lights), seamless (Cartesian)
+  veil: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.2+0.6*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+55.0);
+    float v=0.0;
+    for(int i=0;i<4;i++){ float fi=float(i);
+      float x0=sin(t*(0.5+0.2*fi)+fi*2.0)*0.55;
+      float width=0.13+0.05*sin(t+fi);
+      float band=exp(-pow((uv.x-x0)/width,2.0));
+      float shimmer=0.55+0.45*sin(uv.y*6.0 - t*3.0 + fi*1.7 + fbm(uv*3.0+t)*2.0);
+      v+=band*shimmer*(0.5+0.5*fi/3.0);
+    }
+    float vgrad=smoothstep(-1.05,0.5,uv.y);
+    float body=smoothstep(1.0,0.2,r);
+    vec3 col=mix(base,tone,uv.y*0.5+0.5)*v*vgrad*body*(0.6+0.9*uIntensity);
+    float glow=exp(-3.0*r)*(0.10+0.35*uIntensity); col+=base*glow*(1.0-body);
+    float alpha=clamp(v*vgrad*body*0.9+glow,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
+  }`,
+
+  // molten core — domain-warped churn with white-hot ridged veins
+  molten: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.3+0.8*uIntensity);
+    vec2 q=uv*2.0; q+=0.6*vec2(fbm(q+t*0.3), fbm(q.yx-t*0.25));
+    float n=fbm(q*1.5);
+    float veins=pow(1.0-abs(2.0*fbm(q*2.0+n)-1.0),3.0);
+    vec3 base=hue2rgb(uHue), hot=mix(hue2rgb(uHue+30.0),vec3(1.0,0.95,0.85),0.6);
+    float body=smoothstep(0.98,0.25,r);
+    vec3 col=mix(base*0.5, base, n)*body + hot*veins*(0.7+1.1*uIntensity)*body;
+    float core=exp(-6.0*r)*(0.4+0.7*uIntensity); col+=hot*core*0.5;
+    float rim=smoothstep(0.70,0.98,r)*smoothstep(1.02,0.85,r); col+=base*rim*(0.8+1.2*uIntensity);
+    float alpha=clamp(body+core*0.4+rim,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
+  }`,
+
+  // neuron — pulsing node network with signals traveling the links (an AI "mind")
+  neuron: HEAD + `
+  vec2 nodePos(float fi, float t){
+    float ang=fi*2.399963 + t*(0.5+0.15*sin(fi));
+    float rad=0.28+0.30*fract(fi*0.37);
+    return vec2(cos(ang),sin(ang))*rad;
+  }
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.25+0.7*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+45.0);
+    vec3 c=vec3(0.0); float alpha=0.0;
+    for(int i=0;i<7;i++){ float fi=float(i);
+      vec2 a=nodePos(fi,t), b=nodePos(fi+2.0,t);
+      vec2 pa=uv-a, ba=b-a; float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-4),0.0,1.0);
+      float d=length(pa-ba*h);
+      float line=exp(-d*d/0.0004);
+      float pulse=exp(-pow(h-fract(t*0.5+fi*0.2),2.0)/0.01);
+      c+=tone*line*(0.12+0.9*pulse)*(0.5+0.8*uIntensity); alpha+=line*0.25;
+      float dn=length(uv-a); float g=exp(-dn*dn/0.0025);
+      c+=base*g*(0.7+0.5*sin(t*3.0+fi)); alpha+=g;
+    }
+    float core=exp(-11.0*r)*(0.4+0.6*uIntensity); c+=base*core; alpha+=core*0.4;
+    gl_FragColor=vec4(pow(max(c,0.0),vec3(0.85))+dith(), clamp(alpha,0.0,1.0));
+  }`,
+
+  // iris — a living eye: radial fibers + a pupil that dilates (bright = focused/small)
+  iris: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.15+0.4*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+40.0);
+    float fibers=0.5+0.5*sin(a*40.0 + sin(a*7.0+t)*2.0 + r*6.0);   // sin(a*N) = seamless
+    float fib2=0.5+0.5*sin(a*80.0 - t*0.5);
+    float pat=(0.4+0.6*fibers)*(0.6+0.4*fib2);
+    float pupilR=0.20+0.14*(1.0-uIntensity)+0.02*sin(t*2.0);
+    float pupil=smoothstep(pupilR,pupilR+0.03,r);
+    float outer=smoothstep(0.86,0.80,r);
+    float ring=smoothstep(0.05,0.0,abs(r-0.83));
+    float body=pupil*outer;
+    vec3 col=mix(base*0.5,tone,pat)*body*(0.5+0.9*uIntensity);
+    col+=base*ring*(0.8+1.0*uIntensity);
+    float cl=pow(max(0.0,1.0-length(uv-vec2(-0.22,0.24))),8.0); col+=vec3(1.0)*cl*0.6*pupil;
+    float glow=exp(-3.2*r)*(0.08+0.3*uIntensity); col+=base*glow*(1.0-outer);
+    float alpha=clamp(body*0.95+ring+glow+cl*0.5,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
+  }`,
+
+  // orbital — three tilted electron rings + electrons around a bright nucleus
+  orbital: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.4+1.2*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+50.0);
+    vec3 col=vec3(0.0); float alpha=0.0;
+    for(int i=0;i<3;i++){ float fi=float(i);
+      float rot=fi*1.0472 + t*0.15; float ca=cos(rot), sa=sin(rot);
+      vec2 p=mat2(ca,-sa,sa,ca)*uv;
+      float e=length(vec2(p.x, p.y/0.32));
+      float ring=exp(-pow((e-0.62)/0.02,2.0));
+      col+=mix(base,tone,fi*0.5)*ring*(0.6+0.9*uIntensity); alpha+=ring*0.5;
+      float ea=t*(1.5+fi*0.5)+fi*2.0;
+      vec2 ep=mat2(ca,sa,-sa,ca)*vec2(cos(ea)*0.62, sin(ea)*0.62*0.32);
+      float d=length(uv-ep); float g=exp(-d*d/0.0016);
+      col+=vec3(1.0)*g*0.6+tone*g; alpha+=g;
+    }
+    float nuc=exp(-14.0*r)*(0.6+0.9*uIntensity); col+=mix(base,vec3(1.0),0.5)*nuc; alpha+=nuc*0.6;
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(), clamp(alpha,0.0,1.0));
+  }`,
 };
 
 // --- program management (switchable) -------------------------------------
@@ -255,6 +364,7 @@ window.addEventListener('resize', resize); resize();
 // ---- state → orb look ----
 let agentState = 'off', speaking = false, recording = false, special = null;
 let hue = 180, intensity = 0.32, tHue = 180, tInt = 0.32;
+let userHue = null;   // null = auto (state-reactive color); a number = user-picked fixed hue
 
 function retarget() {
   if (special === 'preview') { tHue = 35; tInt = 0.85; }
@@ -263,6 +373,9 @@ function retarget() {
   else if (recording) { tHue = 188; tInt = 1.0; }                 // open-mic listening
   else if (agentState === 'paused') { tHue = 210; tInt = 0.06; }
   else { tHue = 180; tInt = 0.32; }
+  // A user-picked color pins the hue; state still drives intensity/animation (so it stays THEIR
+  // color while remaining reactive). Paused stays dim regardless.
+  if (userHue !== null) tHue = userHue;
 }
 
 const t0 = performance.now();
@@ -294,6 +407,9 @@ function connect() {
     else if (m.type === 'recording') recording = m.on;
     else if (m.type === 'speaking') speaking = m.on;
     else if (m.type === 'orb') setDesign(m.value);          // design switch
+    else if (m.type === 'orb_color') {                      // 'auto' or a hue 0-360
+      userHue = (m.value === 'auto' || m.value == null) ? null : Number(m.value);
+    }
     else if (m.type === 'action') {
       if (m.status === 'preview') special = 'preview';
       else if (['done', 'canceled', 'killed', 'error'].includes(m.status)) special = null;

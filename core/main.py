@@ -46,6 +46,7 @@ class App:
         self.session_id: int | None = None
         _ui = self._load_ui()
         self.orb_design = _ui.get("orb", "plasma")                      # persisted overlay orb style
+        self.orb_color = _ui.get("orb_color", "auto")                   # "auto" (state-reactive) or a hue 0-360
         self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
         self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
@@ -140,6 +141,7 @@ class App:
         await self._send(ws, self._history_msg())
         await self._send(ws, self._sessions_msg())
         await self._send(ws, {"type": "orb", "value": self.orb_design})
+        await self._send(ws, {"type": "orb_color", "value": self.orb_color})
         await self._send(ws, {"type": "memory_state", "on": self.memory_on})
         try:
             async for raw in ws:
@@ -198,7 +200,7 @@ class App:
     def _save_ui(self) -> None:
         try:
             (config.DATA_DIR / "ui_prefs.json").write_text(
-                json.dumps({"orb": self.orb_design, "memory": self.memory_on,
+                json.dumps({"orb": self.orb_design, "orb_color": self.orb_color, "memory": self.memory_on,
                             "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                             "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
                             "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
@@ -518,6 +520,11 @@ class App:
             self.orb_design = m.get("value", "plasma")
             self._save_ui()
             await self.emit({"type": "orb", "value": self.orb_design})
+        elif t == "set_orb_color":              # "auto" or a hue 0-360 for the orb
+            v = m.get("value", "auto")
+            self.orb_color = "auto" if v in ("auto", None, "") else v
+            self._save_ui()
+            await self.emit({"type": "orb_color", "value": self.orb_color})
         elif t == "set_memory":                 # Memory on/off toggle (recall + auto-learn)
             self.memory_on = bool(m.get("on"))
             self._save_ui()

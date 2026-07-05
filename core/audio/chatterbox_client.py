@@ -18,6 +18,20 @@ _lock = threading.Lock()
 _wav_cache: dict = {}          # (abspath, mtime) -> transcoded temp wav, so we convert a ref once
 
 
+def _cleanup_stale_wavs() -> None:
+    """Remove transcoded clone_*.wav left in %TEMP% by previous sessions (the cache is per-process,
+    so at import time any existing ones are stale). Best-effort."""
+    try:
+        import glob
+        for f in glob.glob(os.path.join(tempfile.gettempdir(), "clone_*.wav")):
+            try:
+                os.remove(f)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def _ffmpeg_exe() -> str | None:
     try:
         import imageio_ffmpeg
@@ -86,7 +100,7 @@ def synth(text: str, clone_ref: str = ""):
         return None, 0
     ref = _ensure_wav(clone_ref or "")            # accept .m4a/.mp3/… → wav for Chatterbox
     out = os.path.join(tempfile.gettempdir(), f"cbx_{os.getpid()}_{threading.get_ident()}.f32")
-    resp = w.request({"text": text, "ref": ref, "out": out}, timeout=120)
+    resp = w.request({"text": text, "ref": ref, "out": out}, timeout=45)   # bound a hang → kokoro fallback
     if not resp or not resp.get("ok"):
         if resp and resp.get("error"):
             config.dlog(f"[tts] chatterbox worker error: {resp['error'][:120]}")
@@ -101,3 +115,6 @@ def synth(text: str, clone_ref: str = ""):
         except Exception:
             pass
     return (audio if audio.size else None), int(resp.get("sr", 24000))
+
+
+_cleanup_stale_wavs()   # clear last session's transcoded clone wavs on first import

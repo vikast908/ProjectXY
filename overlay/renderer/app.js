@@ -40,6 +40,12 @@ function handle(m) {
     case 'config': fillConfig(m); break;
     case 'sessions': sessionsList = m.list || []; activeId = (m.active ?? null); renderSessions(); break;
     case 'orb': $('orbdesign').value = m.value || 'plasma'; break;
+    case 'orb_color': {
+      const auto = (m.value === 'auto' || m.value == null);
+      $('orbauto').checked = auto; $('orbcolor').disabled = auto;
+      if (!auto) $('orbcolor').value = hueToHex(Number(m.value));
+      break;
+    }
     case 'memory_state': $('memtoggle').checked = !!m.on; break;
     case 'memory': renderMemory(m); break;
     case 'history':                            // the live/current session's turns
@@ -258,7 +264,41 @@ function fillConfig(m) {
     $('clonevoice').innerHTML = opts.join('');
     $('clonevoice').value = m.clone_ref || '';
   }
+  // Show only the controls that apply to the ACTIVE engine (Kokoro has no cloning; Chatterbox
+  // ignores the Kokoro voice/speed; Parakeet ignores the Whisper device selector).
+  const cbx = m.tts_engine_effective === 'chatterbox';
+  toggleRow('clonerow', cbx); toggleRow('cloneaddrow', cbx);
+  toggleRow('voicerow', !cbx); toggleRow('speedrow', !cbx);
+  if (m.stt_engine_effective !== undefined) {
+    const pk = m.stt_engine_effective === 'parakeet';
+    toggleRow('sttdevicerow', !pk);
+  }
+  // Orb color (auto = state-reactive, else a fixed hue)
+  if (m.orb_color !== undefined) {
+    const auto = (m.orb_color === 'auto' || m.orb_color == null);
+    $('orbauto').checked = auto;
+    $('orbcolor').disabled = auto;
+    if (!auto) $('orbcolor').value = hueToHex(Number(m.orb_color));
+  }
   refreshDirty('model'); refreshDirty('vmodel');
+}
+function toggleRow(id, show) { const e = document.getElementById(id); if (e) e.classList.toggle('hidden', !show); }
+// hue(0-360) <-> hex, for the orb color picker (orb shaders are hue-driven)
+function hueToHex(h) {                     // HSL(h, 0.9, 0.55) -> #rrggbb
+  const s = 0.9, l = 0.55, a = s * Math.min(l, 1 - l);
+  const ch = (n) => {
+    const k = (n + h / 30) % 12;
+    const x = l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(255 * x).toString(16).padStart(2, '0');
+  };
+  return `#${ch(0)}${ch(8)}${ch(4)}`;
+}
+function hexToHue(hex) {
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (d === 0) return 0;
+  let h; if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+  return Math.round(((h * 60) + 360) % 360);
 }
 function renderCaps(m) {
   const items = [['mic', m.mic], ['stt', m.stt], ['voice', m.tts], ['brain', m.brain], ['vision', m.vision_helper]];
@@ -311,6 +351,13 @@ $('bg').onclick = () => window.overlay.hideOverlay();                       // r
 $('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
 window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
 $('orbdesign').onchange = () => send({ type: 'set_orb', value: $('orbdesign').value });   // switch orb style
+function sendOrbColor() {
+  const auto = $('orbauto').checked;
+  $('orbcolor').disabled = auto;
+  send({ type: 'set_orb_color', value: auto ? 'auto' : hexToHue($('orbcolor').value) });
+}
+$('orbauto').onchange = sendOrbColor;
+$('orbcolor').oninput = () => { if ($('orbauto').checked) $('orbauto').checked = false; sendOrbColor(); };
 let orbShown = true;
 $('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
 function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Show orb'; }

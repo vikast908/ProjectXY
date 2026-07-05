@@ -75,8 +75,18 @@
               <option value="ripple">Ripple</option>
               <option value="flame">Flame</option>
               <option value="crystal">Crystal</option>
+              <option value="veil">Veil ✨</option>
+              <option value="molten">Molten ✨</option>
+              <option value="neuron">Neuron ✨</option>
+              <option value="iris">Iris ✨</option>
+              <option value="orbital">Orbital ✨</option>
             </select>
             <button id="orbtoggle" class="mini">Hide orb</button>
+          </div></div>
+        <div class="setrow"><label>Orb color</label>
+          <div class="inline">
+            <label class="chk" style="margin:0"><input type="checkbox" id="orbauto" checked /><span>Auto (reactive)</span></label>
+            <input type="color" id="orbcolor" value="#33ccff" title="pick an orb color" />
           </div></div>
         <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
           <select id="ttsengine">
@@ -85,15 +95,15 @@
           </select></div>
         <div class="setrow" id="clonerow"><label>Cloned voice <span class="muted">(Chatterbox)</span></label>
           <div class="inline"><select id="clonevoice"></select><button id="cloneremove" class="mini">✕</button></div></div>
-        <div class="setrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
+        <div class="setrow" id="cloneaddrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
           <div class="inline">
             <input id="clonename" type="text" placeholder="name" style="max-width:130px" />
             <input id="clonepath" type="text" placeholder="C:\path\to\voice.m4a" />
             <button id="cloneadd" class="mini">Add</button>
           </div></div>
-        <div class="setrow"><label>Voice</label>
+        <div class="setrow" id="voicerow"><label>Voice</label>
           <select id="ttsvoice"></select></div>
-        <div class="setrow"><label>Speed</label>
+        <div class="setrow" id="speedrow"><label>Speed</label>
           <select id="ttsspeed">
             <option value="0.8">0.8× — slower</option>
             <option value="0.9">0.9×</option>
@@ -102,14 +112,14 @@
             <option value="1.25">1.25× — faster</option>
             <option value="1.5">1.5× — fastest</option>
           </select></div>
-        <div class="setrow"><label>Voice effect</label>
+        <div class="setrow" id="effectrow"><label>Voice effect</label>
           <select id="ttseffect"></select></div>
         <div class="setrow"><label>Recognition engine <span class="muted" id="sttenghint"></span></label>
           <select id="sttengine">
             <option value="parakeet">Parakeet — best for accents</option>
             <option value="whisper">Whisper Large V3 Turbo</option>
           </select></div>
-        <div class="setrow"><label>Speech recognition <span class="muted" id="stthint"></span></label>
+        <div class="setrow" id="sttdevicerow"><label>Speech recognition <span class="muted" id="stthint"></span></label>
           <select id="sttdevice">
             <option value="auto">Auto — GPU if available</option>
             <option value="gpu">GPU (accurate, large model)</option>
