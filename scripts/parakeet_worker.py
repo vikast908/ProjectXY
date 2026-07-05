@@ -26,10 +26,11 @@ def _text_of(res):
 
 
 def main() -> None:
+    # onnx-asr runs Parakeet TDT via ONNX/onnxruntime — no NeMo, no torch (NeMo crashes on Windows).
     try:
-        import nemo.collections.asr as nemo_asr
-        name = os.environ.get("PROJECTXY_PARAKEET_MODEL", "nvidia/parakeet-tdt-0.6b-v3")
-        model = nemo_asr.models.ASRModel.from_pretrained(name)
+        import onnx_asr
+        name = os.environ.get("PROJECTXY_PARAKEET_ONNX", "nemo-parakeet-tdt-0.6b-v2")
+        model = onnx_asr.load_model(name)
     except Exception as e:
         _emit({"ready": False, "error": f"{type(e).__name__}: {e}"})
         return
@@ -41,7 +42,7 @@ def main() -> None:
             continue
         try:
             req = json.loads(line)
-            res = model.transcribe([req["wav"]])
+            res = model.recognize(req["wav"])
             _emit({"ok": True, "text": (_text_of(res) or "").strip()})
         except Exception as e:
             _emit({"ok": False, "error": f"{type(e).__name__}: {e}"})

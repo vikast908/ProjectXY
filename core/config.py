@@ -74,7 +74,8 @@ DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
 # Indian-accented English, very fast — runs in an isolated worker venv); "whisper" = faster-whisper.
 # Falls back to whisper if the Parakeet worker isn't installed.
 STT_ENGINE = os.environ.get("PROJECTXY_STT_ENGINE", "parakeet").lower()  # parakeet | whisper
-PARAKEET_MODEL = os.environ.get("PROJECTXY_PARAKEET_MODEL", "nvidia/parakeet-tdt-0.6b-v3")
+# onnx-asr model id (runs Parakeet TDT via ONNX/onnxruntime — no NeMo, which crashes on Windows).
+PARAKEET_MODEL = os.environ.get("PROJECTXY_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v2")
 # Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
 # CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12); stt.py adds their DLLs to PATH and
 # falls back to CPU if CUDA can't load. GPU lets a big, accent-accurate model run fast.

@@ -13,11 +13,10 @@ Write-Output "Creating Parakeet venv at: $venv"
 $py = "$venv\Scripts\python.exe"
 
 & $py -m pip install --upgrade pip
-Write-Output "Installing CUDA torch..."
-& $py -m pip install --index-url https://download.pytorch.org/whl/cu124 torch torchaudio
-Write-Output "Installing NeMo ASR (large)..."
-& $py -m pip install "nemo_toolkit[asr]"
+# onnx-asr runs Parakeet TDT via ONNX/onnxruntime — no NeMo, no torch (NeMo crashes on Windows).
+Write-Output "Installing onnx-asr (Parakeet via ONNX)..."
+& $py -m pip install "onnx-asr[cpu]"
 
-Write-Output "Verifying (downloads the model on first run)..."
-& $py -c "import nemo.collections.asr as a; m=a.models.ASRModel.from_pretrained('nvidia/parakeet-tdt-0.6b-v3'); print('parakeet OK')"
+Write-Output "Verifying (downloads the ONNX model on first run)..."
+& $py -c "import onnx_asr; m=onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v2'); print('parakeet OK')"
 Write-Output "Parakeet venv ready: $venv"

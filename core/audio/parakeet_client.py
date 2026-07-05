@@ -22,7 +22,7 @@ def _get() -> Worker:
         from pathlib import Path
         script = str(Path(config.ROOT) / "scripts" / "parakeet_worker.py")
         py = os.path.join(config.PARAKEET_VENV, "Scripts", "python.exe")
-        _worker = Worker(py, script, env_extra={"PROJECTXY_PARAKEET_MODEL": config.PARAKEET_MODEL})
+        _worker = Worker(py, script, env_extra={"PROJECTXY_PARAKEET_ONNX": config.PARAKEET_MODEL})
     return _worker
 
 
