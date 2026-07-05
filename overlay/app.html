@@ -78,6 +78,13 @@
             </select>
             <button id="orbtoggle" class="mini">Hide orb</button>
           </div></div>
+        <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
+          <select id="ttsengine">
+            <option value="chatterbox">Chatterbox — most natural, cloneable</option>
+            <option value="kokoro">Kokoro — fast, lightweight</option>
+          </select></div>
+        <div class="setrow" id="clonerow"><label>Clone voice <span class="muted">(Chatterbox — path to a ~10s .wav)</span></label>
+          <input id="cloneref" type="text" placeholder="C:\path\to\your_voice.wav (blank = built-in voice)" /></div>
         <div class="setrow"><label>Voice</label>
           <select id="ttsvoice"></select></div>
         <div class="setrow"><label>Speed</label>
@@ -91,6 +98,11 @@
           </select></div>
         <div class="setrow"><label>Voice effect</label>
           <select id="ttseffect"></select></div>
+        <div class="setrow"><label>Recognition engine <span class="muted" id="sttenghint"></span></label>
+          <select id="sttengine">
+            <option value="parakeet">Parakeet — best for accents</option>
+            <option value="whisper">Whisper Large V3 Turbo</option>
+          </select></div>
         <div class="setrow"><label>Speech recognition <span class="muted" id="stthint"></span></label>
           <select id="sttdevice">
             <option value="auto">Auto — GPU if available</option>

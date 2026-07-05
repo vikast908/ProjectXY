@@ -242,6 +242,17 @@ function fillConfig(m) {
       : '— GPU unavailable, using CPU';
   }
   if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
+  // STT / TTS engine selectors + install-status hints
+  if (m.stt_engine) $('sttengine').value = m.stt_engine;
+  if (m.stt_engine_effective !== undefined)
+    $('sttenghint').textContent = (m.stt_engine === 'parakeet' && !m.parakeet_installed)
+      ? '— not installed, using Whisper' : `— ${m.stt_engine_effective}`;
+  if (m.tts_engine) $('ttsengine').value = m.tts_engine;
+  if (m.tts_engine_effective !== undefined)
+    $('ttsenghint').textContent = (m.tts_engine === 'chatterbox' && !m.chatterbox_installed)
+      ? '— not installed, using Kokoro' : `— ${m.tts_engine_effective}`;
+  if (m.clone_ref !== undefined && document.activeElement !== $('cloneref'))
+    $('cloneref').value = m.clone_ref || '';
   refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
@@ -323,6 +334,9 @@ $('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('tt
 $('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
 $('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevice').value });
 $('sttdevice').onchange = () => send({ type: 'set_stt_device', value: $('sttdevice').value });
+$('sttengine').onchange = () => send({ type: 'set_stt_engine', value: $('sttengine').value });
+$('ttsengine').onchange = () => send({ type: 'set_tts_engine', value: $('ttsengine').value });
+$('cloneref').onchange = () => send({ type: 'set_clone_ref', value: $('cloneref').value });
 $('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');

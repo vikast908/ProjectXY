@@ -171,10 +171,53 @@ def looks_incomplete(text: str) -> bool:
     return words[-1] in _CONTINUATION_WORDS
 
 
+def resolve_engine() -> str:
+    """Which STT engine handles a turn: 'parakeet' if selected AND its worker venv is installed,
+    else 'whisper' (always available via faster-whisper)."""
+    if (config.STT_ENGINE or "whisper").lower() == "parakeet":
+        try:
+            from core.audio import parakeet_client
+            if parakeet_client.available():
+                return "parakeet"
+        except Exception:
+            pass
+    return "whisper"
+
+
+def current_engine() -> str:
+    return resolve_engine()
+
+
+def parakeet_installed() -> bool:
+    try:
+        from core.audio import parakeet_client
+        return parakeet_client.available()
+    except Exception:
+        return False
+
+
+def set_engine(name: str) -> str:
+    config.STT_ENGINE = (name or "whisper").lower()
+    return resolve_engine()
+
+
 def transcribe(samples) -> str:
-    """`samples`: 1-D float32 numpy @ SAMPLE_RATE. Returns transcript text."""
+    """`samples`: 1-D float32 numpy @ SAMPLE_RATE. Returns transcript text. Dispatches to the
+    selected engine; Parakeet failures fall back to Whisper for that call."""
     if samples is None or len(samples) == 0:
         return ""
+    if resolve_engine() == "parakeet":
+        try:
+            from core.audio import parakeet_client
+            t = parakeet_client.transcribe(samples)
+            if t is not None:                # worker handled it (may be "")
+                return t
+        except Exception as e:
+            config.dlog(f"[stt] parakeet failed ({e}); falling back to whisper")
+    return _whisper_transcribe(samples)
+
+
+def _whisper_transcribe(samples) -> str:
     try:
         model = _get_model()
         # Beam search + temperature fallback + a domain/accent initial_prompt for accuracy on

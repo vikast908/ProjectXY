@@ -70,13 +70,18 @@ DESTRUCTIVE_MARKERS = [
 DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
 
 # --- audio: speech-to-text (design §7) ---
+# Engine (Settings → Speech recognition engine). "parakeet" = NVIDIA Parakeet TDT 0.6B (best on
+# Indian-accented English, very fast — runs in an isolated worker venv); "whisper" = faster-whisper.
+# Falls back to whisper if the Parakeet worker isn't installed.
+STT_ENGINE = os.environ.get("PROJECTXY_STT_ENGINE", "parakeet").lower()  # parakeet | whisper
+PARAKEET_MODEL = os.environ.get("PROJECTXY_PARAKEET_MODEL", "nvidia/parakeet-tdt-0.6b-v3")
 # Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
 # CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12); stt.py adds their DLLs to PATH and
 # falls back to CPU if CUDA can't load. GPU lets a big, accent-accurate model run fast.
 STT_DEVICE = os.environ.get("PROJECTXY_STT_DEVICE", "auto").lower()      # auto | gpu | cpu
-# Model per device. large-v3 is markedly better on non-US accents (e.g. Indian English) and is
-# fast on GPU; the CPU fallback keeps a small distilled model so voice stays usable without a GPU.
-STT_MODEL_GPU = os.environ.get("PROJECTXY_WHISPER_GPU", "large-v3")
+# Whisper model per device. large-v3-turbo is fast + accurate on GPU; the CPU fallback keeps a small
+# distilled model so voice stays usable without a GPU.
+STT_MODEL_GPU = os.environ.get("PROJECTXY_WHISPER_GPU", "large-v3-turbo")
 STT_MODEL_CPU = os.environ.get("PROJECTXY_WHISPER_CPU", "distil-small.en")
 STT_MODEL_SIZE = os.environ.get("PROJECTXY_WHISPER_SIZE", "")            # explicit override (both devices)
 STT_BEAM_SIZE = int(os.environ.get("PROJECTXY_WHISPER_BEAM", "5"))       # beam search aids accented speech
@@ -102,6 +107,21 @@ VAD_CONTINUE_MS = int(os.environ.get("PROJECTXY_VAD_CONTINUE_MS", "1500"))
 BARGE_IN = os.environ.get("PROJECTXY_BARGE_IN", "1") != "0"
 BARGE_MIN_MS = int(os.environ.get("PROJECTXY_BARGE_MIN_MS", "500"))
 BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
+
+# --- TTS engine (design §7) ---
+# "chatterbox" = Resemble Chatterbox (most natural, supports voice cloning; runs in an isolated
+# worker venv because its deps conflict with ours); "kokoro" = fast local default. Falls back to
+# kokoro if the Chatterbox worker isn't installed.
+TTS_ENGINE = os.environ.get("PROJECTXY_TTS_ENGINE", "chatterbox").lower()   # chatterbox | kokoro
+# Chatterbox voice cloning: path to a short (~7-20s) reference .wav to mimic. Empty = built-in voice.
+TTS_CLONE_REF = os.environ.get("PROJECTXY_TTS_CLONE_REF", "")
+
+# Isolated worker venvs for engines whose deps conflict with the core (Chatterbox pins numpy 1.26 /
+# torch 2.6; Parakeet needs NeMo + torch-CUDA). Each runs as a subprocess worker; the core stays clean.
+# Kept OUT of OneDrive (large, sync-thrash). Created by scripts/setup_chatterbox.ps1 / setup_parakeet.ps1.
+_ENGINE_VENVS = os.path.expandvars(r"%LOCALAPPDATA%\ProjectXY\venvs")
+CHATTERBOX_VENV = os.environ.get("PROJECTXY_CHATTERBOX_VENV", os.path.join(_ENGINE_VENVS, "chatterbox"))
+PARAKEET_VENV = os.environ.get("PROJECTXY_PARAKEET_VENV", os.path.join(_ENGINE_VENVS, "parakeet"))
 
 # --- TTS voice / accent / speed / effect (design §7) ---
 # Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English).

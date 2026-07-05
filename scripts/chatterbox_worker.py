@@ -1,0 +1,51 @@
+"""Chatterbox TTS worker — runs INSIDE the isolated .venv (config.CHATTERBOX_VENV), driven by
+core/audio/chatterbox_client.py over stdio. Loads the model once, then per request synthesizes
+`text` (optionally cloning the voice in `ref`), writes float32 audio to `out`, and replies with
+one JSON line. All library noise is redirected to stderr so stdout stays a clean JSON channel."""
+import json
+import os
+import sys
+
+_REAL_OUT = sys.stdout
+sys.stdout = sys.stderr          # keep library prints off the JSON channel
+
+
+def _emit(o: dict) -> None:
+    _REAL_OUT.write(json.dumps(o) + "\n")
+    _REAL_OUT.flush()
+
+
+def main() -> None:
+    try:
+        import numpy as np  # noqa: F401
+        import torch
+        from chatterbox.tts import ChatterboxTTS
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model = ChatterboxTTS.from_pretrained(device=device)
+        sr = int(getattr(model, "sr", 24000))
+    except Exception as e:
+        _emit({"ready": False, "error": f"{type(e).__name__}: {e}"})
+        return
+    _emit({"ready": True, "device": device, "sr": sr})
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            text = req.get("text", "") or ""
+            ref = req.get("ref") or None
+            out = req["out"]
+            if ref and not os.path.isfile(ref):
+                ref = None
+            wav = model.generate(text, audio_prompt_path=ref) if ref else model.generate(text)
+            a = wav.squeeze().detach().cpu().numpy().astype("float32")
+            a.tofile(out)
+            _emit({"ok": True, "path": out, "sr": sr, "n": int(a.size)})
+        except Exception as e:
+            _emit({"ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+if __name__ == "__main__":
+    main()

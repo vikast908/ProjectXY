@@ -52,6 +52,9 @@ class App:
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
         if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
         if _ui.get("stt_device"): config.STT_DEVICE = _ui["stt_device"]   # persisted STT compute device
+        if _ui.get("stt_engine"): config.STT_ENGINE = _ui["stt_engine"]   # parakeet | whisper
+        if _ui.get("tts_engine"): config.TTS_ENGINE = _ui["tts_engine"]   # chatterbox | kokoro
+        if _ui.get("tts_clone_ref") is not None: config.TTS_CLONE_REF = _ui["tts_clone_ref"]
         if _ui.get("barge_in") is not None: config.BARGE_IN = bool(_ui["barge_in"])  # talk-over toggle
         try:
             if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
@@ -198,7 +201,8 @@ class App:
                             "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                             "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
                             "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
-                            "barge_in": config.BARGE_IN}))
+                            "stt_engine": config.STT_ENGINE, "tts_engine": config.TTS_ENGINE,
+                            "tts_clone_ref": config.TTS_CLONE_REF, "barge_in": config.BARGE_IN}))
         except Exception:
             pass
 
@@ -244,6 +248,20 @@ class App:
             config.dlog(f"[stt] model reload failed: {e}")
         await self.emit_config()
 
+    async def _warm_engines_bg(self):
+        """Start the isolated engine workers (Parakeet / Chatterbox) off the event loop when they're
+        the selected + installed engine, so the first turn isn't slow. No-op if not installed."""
+        try:
+            if stt.current_engine() == "parakeet":
+                from core.audio import parakeet_client
+                await asyncio.to_thread(parakeet_client.warm)
+            if tts.current_engine() == "chatterbox":
+                from core.audio import chatterbox_client
+                await asyncio.to_thread(chatterbox_client.warm)
+        except Exception as e:
+            config.dlog(f"[engines] warm failed: {e}")
+        await self.emit_config()
+
     def _config_msg(self) -> dict:
         from core.audio import effects
         from core.perception import ocr
@@ -259,6 +277,13 @@ class App:
                 "stt_device": config.STT_DEVICE,          # speech-recognition device preference
                 "stt_gpu": stt.gpu_available(),           # is a CUDA device present for STT?
                 "stt_effective": stt.current_device(),    # what STT is actually using
+                "stt_engine": config.STT_ENGINE,          # parakeet | whisper (preference)
+                "stt_engine_effective": stt.current_engine(),      # what STT engine is actually used
+                "parakeet_installed": stt.parakeet_installed(),
+                "tts_engine": config.TTS_ENGINE,          # chatterbox | kokoro (preference)
+                "tts_engine_effective": tts.current_engine(),      # what TTS engine is actually used
+                "chatterbox_installed": tts.chatterbox_installed(),
+                "clone_ref": config.TTS_CLONE_REF,        # voice-clone reference wav (chatterbox)
                 "barge_in": config.BARGE_IN}              # talk-over-the-assistant enabled?
 
     def _preview_voice(self) -> None:
@@ -424,6 +449,19 @@ class App:
             await self.emit_config()
         elif t == "set_barge":                   # let the user talk over the assistant
             config.BARGE_IN = bool(m.get("on"))
+            self._save_ui(); await self.emit_config()
+        elif t == "set_stt_engine":              # parakeet | whisper
+            stt.set_engine(m.get("value", "whisper"))
+            self._save_ui()
+            self._spawn(self._warm_engines_bg())
+            await self.emit_config()
+        elif t == "set_tts_engine":              # chatterbox | kokoro
+            tts.set_engine(m.get("value", "kokoro"))
+            self._save_ui()
+            self._spawn(self._warm_engines_bg())
+            await self.emit_config()
+        elif t == "set_clone_ref":               # chatterbox voice-clone reference wav path
+            config.TTS_CLONE_REF = (m.get("value") or "").strip()
             self._save_ui(); await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())

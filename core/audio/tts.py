@@ -69,12 +69,41 @@ def _resolve() -> str | None:
     return None
 
 
+def _chatterbox_installed() -> bool:
+    try:
+        from core.audio import chatterbox_client
+        return chatterbox_client.available()
+    except Exception:
+        return False
+
+
+def _effective_engine() -> str:
+    """Which TTS engine speaks: 'chatterbox' if selected AND its worker venv is installed, else the
+    local backend (kokoro/sapi/pyttsx3)."""
+    if (config.TTS_ENGINE or "kokoro").lower() == "chatterbox" and _chatterbox_installed():
+        return "chatterbox"
+    return _resolve() or "none"
+
+
+def current_engine() -> str:
+    return _effective_engine()
+
+
+def chatterbox_installed() -> bool:
+    return _chatterbox_installed()
+
+
+def set_engine(name: str) -> str:
+    config.TTS_ENGINE = (name or "kokoro").lower()
+    return _effective_engine()
+
+
 def available() -> bool:
-    return _resolve() is not None
+    return _resolve() is not None or _chatterbox_installed()
 
 
 def backend_name() -> str:
-    return _resolve() or "none"
+    return _effective_engine()
 
 
 def is_speaking() -> bool:
@@ -94,7 +123,7 @@ def _ensure_thread() -> None:
     if _thread is None or not _thread.is_alive():
         _thread = threading.Thread(target=_run, daemon=True)
         _thread.start()
-    if (_player is None or not _player.is_alive()) and _resolve() == "kokoro":
+    if (_player is None or not _player.is_alive()) and _effective_engine() in ("kokoro", "chatterbox"):
         _player = threading.Thread(target=_play_loop, daemon=True)
         _player.start()
 
@@ -153,20 +182,24 @@ def _run() -> None:
             _q.task_done()
             continue
         try:
-            if backend == "kokoro":
+            eng = _effective_engine()
+            if eng in ("kokoro", "chatterbox"):
                 # PIPELINED (design §7): synthesize here, hand audio to the player, and
                 # immediately synthesize the NEXT sentence while this one plays — the
                 # inter-sentence gap becomes ~0 instead of a full synthesis.
-                audio = None
+                audio, sr = None, 24000
                 _synthesizing.set()          # keeps busy() true through the hand-off gap
                 try:
-                    audio = _synth_kokoro(text, gen)
+                    if eng == "chatterbox":
+                        audio, sr = _synth_chatterbox(text, gen)
+                    else:
+                        audio, sr = _synth_kokoro(text, gen), 24000
                 finally:
                     if audio is None or gen != _gen:
                         _synthesizing.clear()
                 if audio is not None and gen == _gen:
-                    config.dlog(f"[tts] synthesized {text[:60]!r}")
-                    _audio_q.put((audio, gen))   # _synthesizing cleared by the player pickup
+                    config.dlog(f"[tts] synthesized {text[:60]!r} ({eng}, {sr}Hz)")
+                    _audio_q.put((audio, gen, sr))   # _synthesizing cleared by the player pickup
             else:
                 # SAPI / pyttsx3: synthesis+playback are fused in the engine — old path.
                 with _spk_lock:
@@ -202,7 +235,7 @@ def _play_loop() -> None:
         item = _audio_q.get()
         if item is None:
             _audio_q.task_done(); break
-        audio, gen = item
+        audio, gen, sr = item
         with _spk_lock:
             if gen != _gen:                  # synthesized before a stop → discard
                 _synthesizing.clear()
@@ -213,8 +246,8 @@ def _play_loop() -> None:
             _synthesizing.clear()            # hand-off complete; busy() now held by _speaking
         config.dlog("[tts] playing sentence")
         try:
-            sd.play(audio, 24000)
-            remaining = len(audio) / 24000.0 + 0.1
+            sd.play(audio, sr)
+            remaining = len(audio) / float(sr) + 0.1
             while remaining > 0:
                 if _stop.is_set() or gen != _gen:
                     sd.stop(); break
@@ -243,7 +276,14 @@ def _get_pipeline(lang: str):
 
 
 def warm() -> None:
-    """Preload the backend's model so the first speak isn't slow. Best-effort."""
+    """Preload the active engine's model so the first speak isn't slow. Best-effort."""
+    if _effective_engine() == "chatterbox":
+        try:
+            from core.audio import chatterbox_client
+            chatterbox_client.warm()
+        except Exception:
+            pass
+        return
     if _resolve() != "kokoro":
         return
     try:
@@ -252,6 +292,26 @@ def warm() -> None:
             break
     except Exception:
         pass
+
+
+def _synth_chatterbox(text: str, gen: int):
+    """Synthesize one sentence with the isolated Chatterbox worker → (float32 audio, sr). Falls
+    back to Kokoro (24kHz) if the worker fails, so a reply is never silently dropped."""
+    from core.audio import chatterbox_client
+    audio, sr = chatterbox_client.synth(text, config.TTS_CLONE_REF or "")
+    if audio is None:
+        config.dlog("[tts] chatterbox synth failed → kokoro fallback")
+        a = _synth_kokoro(text, gen)
+        return (a, 24000)
+    if gen != _gen:
+        return (None, 0)
+    if (config.TTS_EFFECT or "none") != "none":
+        from core.audio import effects
+        try:
+            audio = effects.apply(config.TTS_EFFECT, audio)
+        except Exception:
+            pass
+    return (audio, sr)
 
 
 def _synth_kokoro(text: str, gen: int):
