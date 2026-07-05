@@ -16,27 +16,32 @@ core/      Python service — state machine, brain (OpenRouter) + optional Herme
            voice cloning | Kokoro), configurable voice/accent/speed/effects; perception, actions
            (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills),
            mcp_actuators.py (MCP server exposing our Windows actuators to Hermes); audio/worker.py +
-           {chatterbox,parakeet}_client.py drive isolated engine-worker venvs
+           {chatterbox,parakeet}_client.py drive isolated engine-worker venvs;
+           audio/earcons.py (numpy earcons) + audio/ducking.py (pycaw audio ducking)
 overlay/   Electron UI — two windows: the ambient orb (14 designs + color picker) + a control panel
-           (chat-history sessions; engine/voice/clone/orb config; "Use Hermes brain"; Stop/Clear); Tau theme
-skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard)
-           injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
-scripts/   run.ps1 (launch both) · restart_and_update.ps1 (restart + git-sync/update Hermes; Desktop
-           hermes.bash/.bat wrap it) · setup_chatterbox.ps1 / setup_parakeet.ps1 (isolated engine venvs)
-           · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1 · install_autostart.ps1
-           · test_e2e.py / inject.py (headless & live testing)
+           (chat-history sessions; engine/voice/clone/orb config; Attention setting; "Use Hermes brain";
+           Stop/Clear; "heard" toast; "ready — models warmed" line); Tau theme
+skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard,
+           help) injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
+scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 (20s health-check,
+           auto-relaunch, .maintenance-aware) · restart_and_update.ps1 (restart + git-sync/update
+           Hermes; Desktop hermes.bash/.bat wrap it) · setup_chatterbox.ps1 / setup_parakeet.ps1
+           (isolated engine venvs) · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
+           · install_autostart.ps1 (registers supervisor at logon) · test_e2e.py / inject.py
 ```
 
-> **Current status:** Phases 0–2 built and running; Phase 3 largely in progress — see `design.md` §0
+> **Current status:** Phases 0–2 built and running; Phase 3 largely complete — see `design.md` §0
 > (as-built) and `plan.md` §4. Includes sessions chat history, browser control (CDP), a per-task skill
 > library, a trace log, switchable orb designs, the Tau UI, and a four-store **learning memory**
-> (facts / sessions / skills / lessons — 🧠 Memory panel, `design.md` §12). **2026-07-05:** a memory +
-> task-reliability hardening pass (Tiers 1–4), a UI/UX overhaul (`design.md` §10), **configurable
-> voice / accent / effects** (`design.md` §7), an opt-in **Hermes-Agent brain over ACP** (`design.md`
-> §13), **pluggable speech engines** (Parakeet/Whisper-turbo STT, Chatterbox/Kokoro TTS with **voice
-> cloning**, isolated worker venvs — FR-21/22), a **Speculative Perception Cache** (7–11× faster desktop
-> perception), GPU STT, an **orb overhaul** (14 designs + color picker), and one-shot restart/Hermes-sync
-> scripts — all in `design.md` §0. Next: land Hermes / the Gmail email skill (`roadmap.md`).
+> (facts / sessions / skills / lessons — Memory panel, `design.md` §12). **2026-07-05:** memory +
+> task-reliability hardening (Tiers 1–4), UI/UX overhaul (`design.md` §10), **configurable voice /
+> accent / effects** (`design.md` §7), opt-in **Hermes-Agent brain over ACP** (`design.md` §13),
+> **pluggable speech engines** (Parakeet/Whisper-turbo STT, Chatterbox/Kokoro TTS with **voice cloning**,
+> isolated worker venvs — FR-21/22), **Speculative Perception Cache** (7–11× faster), GPU STT, **orb
+> overhaul** (14 designs + color picker), **production-feel hardening** (attention gate / wake word,
+> earcons, spoken-error translation, LLM retry, progress narration, mic hot-swap recovery, audio ducking,
+> supervisor + `.maintenance` marker, single-instance guard, ready signal — FR-24/25/26). Next: land
+> Hermes branch / Gmail email skill (`roadmap.md`).
 
 ## Quick start
 

@@ -109,6 +109,32 @@ VAD_CONTINUE_MS = int(os.environ.get("PROJECTXY_VAD_CONTINUE_MS", "1500"))
 BARGE_IN = os.environ.get("PROJECTXY_BARGE_IN", "1") != "0"
 BARGE_MIN_MS = int(os.environ.get("PROJECTXY_BARGE_MIN_MS", "500"))
 BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
+# If the open mic's input stream dies mid-session (headset unplug / Bluetooth switch), try to
+# reopen it (with a device re-scan) instead of silently going deaf while the orb says "listening".
+MIC_RECOVER = os.environ.get("PROJECTXY_MIC_RECOVER", "1") != "0"
+MIC_RECOVER_INTERVAL_S = float(os.environ.get("PROJECTXY_MIC_RECOVER_S", "2.0"))
+
+# --- attention / addressing (open mic) ---
+# With the mic open, EVERYTHING in the room is transcribed — including videos, calls, and other
+# people. "smart" only sends an utterance to the brain when it's addressed to the assistant:
+# it contains a wake phrase ("Jarvis …"), or it arrives inside the attention window (an ongoing
+# conversation — the window restarts every time you or the assistant speak). "always" = old
+# behavior (answer everything the mic hears).
+ATTENTION_MODE = os.environ.get("PROJECTXY_ATTENTION", "smart").lower()   # smart | always
+ATTENTION_WINDOW_S = float(os.environ.get("PROJECTXY_ATTENTION_WINDOW_S", "75"))
+WAKE_PHRASES = [p.strip() for p in os.environ.get(
+    "PROJECTXY_WAKE_PHRASES", "jarvis,hey jarvis,ok jarvis,okay jarvis,jervis").split(",") if p.strip()]
+
+# --- feedback sounds (earcons) + audio ducking ---
+EARCONS = os.environ.get("PROJECTXY_EARCONS", "1") != "0"   # chime on listen/ack/error/ready
+# Lower other apps' volume while the assistant speaks (Windows per-session volume via pycaw).
+DUCK_OTHERS = os.environ.get("PROJECTXY_DUCK", "1") != "0"
+DUCK_FACTOR = float(os.environ.get("PROJECTXY_DUCK_FACTOR", "0.3"))   # others' volume × this while speaking
+
+# --- spoken progress on long turns ---
+# If a turn runs longer than this with no audio playing, say a short "still working on it" so a
+# multi-step task isn't 30-60s of dead air. 0 disables.
+PROGRESS_SPEECH_S = float(os.environ.get("PROJECTXY_PROGRESS_S", "12"))
 
 # --- TTS engine (design §7) ---
 # "chatterbox" = Resemble Chatterbox (most natural, supports voice cloning; runs in an isolated
@@ -197,11 +223,40 @@ def missing_key() -> bool:
     return not OPENROUTER_API_KEY
 
 
+def save_json(path, obj) -> None:
+    """Atomic JSON write (temp + os.replace) — a crash mid-write must never corrupt
+    a prefs/state file (ui_prefs.json, cloned_voices.json)."""
+    import json
+    import os as _os
+    p = Path(path)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(obj), encoding="utf-8")
+    _os.replace(tmp, p)
+
+
+_LOG_MAX_BYTES = 20 * 1024 * 1024
+_log_writes = 0
+
+
 def dlog(msg: str) -> None:
-    """Unified flushed debug log for the whole app -> data/projectxy.log."""
+    """Unified flushed debug log for the whole app -> data/projectxy.log.
+    Size-capped: rotates to .1 (keeping one generation) so weeks of always-on
+    use can't silently fill the disk."""
+    global _log_writes
     try:
         from datetime import datetime
-        with open(DATA_DIR / "projectxy.log", "a", encoding="utf-8") as f:
+        path = DATA_DIR / "projectxy.log"
+        _log_writes += 1
+        if _log_writes % 500 == 0:            # stat every 500 writes, not every line
+            try:
+                if path.stat().st_size > _LOG_MAX_BYTES:
+                    bak = path.with_suffix(".log.1")
+                    if bak.exists():
+                        bak.unlink()
+                    path.rename(bak)
+            except Exception:
+                pass
+        with open(path, "a", encoding="utf-8") as f:
             f.write(f"{datetime.now().strftime('%H:%M:%S.%f')[:-3]} {msg}\n")
     except Exception:
         pass

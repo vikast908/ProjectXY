@@ -29,6 +29,15 @@ loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§
   wraps it) stops app+Hermes, `git pull`s the Hermes checkout (NousResearch/hermes-agent) + runs
   `hermes update`, then relaunches core+overlay. Update runs BEFORE the core starts, so the Hermes brain
   (which spawns `hermes acp` from that install) always gets the latest.
+- **Supervisor** (`scripts/supervisor.ps1`): TCP health-checks port 8765 every 20s; 2 failures →
+  relaunches core + overlay; registered at logon by `install_autostart.ps1`. **`data/.maintenance`
+  marker**: written by "Turn off" (`core._shutdown`) and `restart_and_update.ps1`, removed by
+  `run.ps1` — while it exists the supervisor skips restarts. This is how intentional shutdowns don't
+  get resurrected. If the supervisor keeps relaunching a broken core, create `data/.maintenance`
+  manually to pause it, fix the issue, then `run.ps1` to re-arm.
+- **Mic hot-swap recovery** (`core/audio/mic.py`): `config.MIC_RECOVER` / `MIC_RECOVER_INTERVAL_S`
+  (default 2s). On headset unplug the listener reopens; on recover it speaks "Microphone is back."
+  Trace kinds: `mic_lost` / `mic_recovered`.
 - Overlay auto-reconnects (~1 s) → expect **2 WS clients** (orb + panel). Changing the STT model
   triggers a one-time ~150 MB download (pre-download or the first turn stalls).
 
@@ -51,6 +60,17 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
 - **Speech:** sanitize at the single choke point `tts.speak()` (never make callers strip markdown).
   Keep answers concise via the **prompt** (voice-first summary) — do NOT truncate and say "the rest
   is on your screen" (removed; the user is listening, may have no panel). It's a voice assistant.
+- **Attention gate (open mic):** `config.ATTENTION_MODE` `"smart"` (default) / `"always"`. In smart
+  mode, unaddressed speech (no wake phrase + no active window) → trace kind `unaddressed` + WS
+  `{type:"heard"}` → panel toast only; never the LLM. Wake phrases: `config.WAKE_PHRASES` (jarvis /
+  hey jarvis / ok jarvis / okay jarvis / jervis; word-boundary matched). Conversation window:
+  `ATTENTION_WINDOW_S=75s`, reset by every addressed turn, end of speech, PTT, or barge-in.
+  WS `set_attention`; persisted. **Barge-in must bump the attention window** (already does) — or an
+  expired window silently eats the interruption.
+- **Earcons / never speak raw errors:** `tts.chime(kind)` plays numpy-synthesized cues (listen / off /
+  ack / error / ready) via `_audio_q.put_nowait` — use `put_nowait`, never blocking `put`, from
+  event-loop code. Raw error strings are translated by `_friendly_error` before speaking; junk/empty
+  answers are caught by `_deliver_answer`. `config.EARCONS` (`PROJECTXY_EARCONS`).
 - **Voice input (STT) is accent-tuned + device-selectable** (`core/audio/stt.py`, `config.STT_*`):
   GPU (`STT_DEVICE=auto`) runs **`large-v3`** on the RTX via CTranslate2 (~0.6s/utterance; needs pip
   `nvidia-cublas-cu12`+`nvidia-cudnn-cu12`, whose DLLs `stt._add_cuda_dlls()` adds to PATH); CPU falls

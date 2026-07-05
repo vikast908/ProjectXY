@@ -399,6 +399,72 @@ Speech is now **engine-pluggable**, so the best model for each job can be swappe
   install-status hints; WS `set_stt_engine`/`set_tts_engine`/`set_clone_ref`; persisted; workers warmed
   off-loop on change.
 
+### Update — 2026-07-05 (production-feel hardening: attention gate, earcons, spoken errors, supervisor)
+
+A production-readiness audit of `data/trace.jsonl` found: 11% of answers were literally "..."
+(the open mic was answering a YouTube video), raw `[Hermes error: …timed out…]` strings were
+spoken verbatim, 30–60s dead-air on multi-step turns, mic thread died silently on headset unplug,
+no crash recovery, and zero audio feedback. All fixed — unit-tested headlessly + verified live:
+port bound, 2 WS clients, ready chime, zero errors. An adversarial review fixed 4 real findings
+(chime `put_nowait`; confirm echo/ambiguity guards; barge bumps attention; wake phrase
+word-boundary matching).
+
+- **Attention gate / wake word** (`core/main.py`): open-mic utterances only answered when
+  ADDRESSED — a wake phrase (`config.WAKE_PHRASES`: "jarvis", "hey jarvis", "ok jarvis", "okay
+  jarvis", "jervis"; word-boundary matched so a TV won't trip it) or inside a conversation window
+  (`config.ATTENTION_WINDOW_S=75s`, restarted by every addressed turn, end of assistant speech,
+  PTT, opening the mic, or barge-in). Unaddressed speech → trace kind `unaddressed` + WS
+  `{type:"heard", addressed:false}` → faint panel toast; never the LLM. Bare "Jarvis" → chime +
+  spoken "Yes?" + window opens. Leading wake phrase stripped before the brain sees the request.
+  Modes: `config.ATTENTION_MODE` `"smart"` (default) | `"always"` (old always-on behavior); panel
+  Settings → Attention; WS `set_attention`; persisted in `ui_prefs.json` as `"attention"`.
+  PTT and typed input are always addressed.
+- **Earcons** (`core/audio/earcons.py` + `tts.chime()`): numpy-synthesized state cues — `listen`
+  (mic open/wake), `off` (mic closed), `ack` (voice turn accepted), `error` (turn failed), `ready`
+  (boot warm complete). Routed through the TTS audio queue via `_audio_q.put_nowait` (never blocks
+  the event loop; purged by `tts.stop()`). Flag `config.EARCONS` (`PROJECTXY_EARCONS`, default on).
+- **Errors spoken human and honest** (`core/main.py`): `_friendly_error` maps failure classes to
+  one speakable sentence (connection down / rate-limited / bad API key / generic); raw detail stays
+  in panel + trace. Timeouts say "That took too long, so I stopped it…". `_deliver_answer` guards
+  junk ("..."/empty → "Hmm, I came up empty…") and translates `[Hermes error…]` to a short spoken
+  line + reset; raw detail goes to panel as system text. Trace kinds: `empty_answer` /
+  `hermes_error_answer`. **Raw error strings are never spoken.**
+- **LLM retry with backoff** (`core/brain/client.py`): `stream_round` retries transient failures
+  (connection, timeout, 429, 5xx — `_retryable`) up to 2 times (1s, 3s backoff), but ONLY before
+  any delta has streamed (never double-speaks).
+- **Progress narration** (`core/main.py _progress_narrator`, `config.PROGRESS_SPEECH_S=12`): long
+  silent multi-round turns speak "Still working on it." / "Almost there…" / "…say stop if you want
+  me to drop it" instead of dead air; cancelled the instant the turn ends.
+- **Voice yes/no confirms** (`core/main.py`): with the open mic, a spoken "…Say yes or no." can be
+  answered by voice — `_awaiting_voice_confirm` routes the next utterance to `_confirm_from_audio`
+  (yes/no word sets incl. haan/nahi; "no" wins; ambiguous or echo-suspect transcripts are ignored:
+  TTS still busy / contains "say yes or no" / both yes+no present). Panel buttons + 120s deny-timeout
+  remain. Barge-in during the spoken question stops the prompt but does NOT auto-cancel the turn.
+- **Mic device hot-swap recovery** (`core/audio/mic.py`): if the input stream dies (headset unplug /
+  BT switch) the listener reopens it (`config.MIC_RECOVER`, `MIC_RECOVER_INTERVAL_S=2s`; alternate
+  attempts re-scan via PortAudio re-init, guarded to avoid running while TTS is producing). Reports
+  `on_status` `"lost"` / `"recovered"` → panel message + spoken "Microphone is back." Trace kinds:
+  `mic_lost` / `mic_recovered`. Previously the thread died silently while the orb kept saying "listening".
+- **Audio ducking** (`core/audio/ducking.py`, pycaw in `requirements.txt`): other apps' volume
+  ×`config.DUCK_FACTOR` (0.3) while the assistant speaks; restored after and at shutdown.
+  Flag `config.DUCK_OTHERS` (`PROJECTXY_DUCK`, default on). Hooked in `_speaking_monitor`.
+- **Ops hardening**: single-instance guard (second core exits loudly on the 8765 bind instead of
+  crashing half-up); atomic config writes (`config.save_json` temp+`os.replace` for
+  `ui_prefs.json`/`cloned_voices.json`); `projectxy.log` rotates at 20MB keeping `.1` (`config.dlog`);
+  **NEW `scripts/supervisor.ps1`** — TCP health-checks port 8765 every 20s, 2 consecutive failures
+  → relaunches core + overlay, logs to `data/supervisor.log`; `install_autostart.ps1` now registers
+  the supervisor at logon (unlimited `ExecutionTimeLimit`). A `data/.maintenance` marker makes
+  intentional stops safe: `restart_and_update.ps1` creates/removes it; "Turn off" (`core _shutdown`)
+  writes it so the supervisor doesn't resurrect an intentional shutdown; `run.ps1` removes it on
+  launch (re-arms supervision).
+- **Ready signal** (`core/main.py _warm_all`): after models warm — capability pills refresh + WS
+  `{type:"ready"}` + `tts.chime("ready")`; log line `[core] warm complete — ready`.
+- **Overlay** (`orb.js` / `app.js` / `app.html`): orb goes grey/dim (offline state) when the core
+  is unreachable >5s and recolors on reconnect; panel gets the Attention setting, a transient
+  "heard (ignored — say Jarvis)" toast, and a "ready — models warmed" system line.
+- **`skills/help.md`** (new): curated "what can you do" answer; triggers verified against
+  `skills.match`; honest limits included.
+
 ### Update — 2026-07-05 (voice cloning + auto-cleanup, engine hardening, orb overhaul, ops script)
 
 **Voice cloning as named voices** (`core/main.py` clone registry + `core/audio/chatterbox_client.py`).
@@ -581,9 +647,14 @@ never `type_text` (pyautogui types into the focused OS window and can hit the wr
   future decodes — loaded at boot and updated live.
 - **Barge-in (v1):** **gate the mic while TTS plays** (simple, avoids self-triggering). Real
   open-mic barge-in with acoustic echo cancellation is **Phase 3**.
-- **Wake word (Phase 3):** **openWakeWord** (local, keyless, pretrained `hey_jarvis` —
-  `core/audio/wakeword.py`, written but **not yet wired** into `main.py`). (Originally planned as
-  Porcupine; openWakeWord won on no-API-key.)
+- **Attention gate (as-built — shipped 2026-07-05, §0):** `config.ATTENTION_MODE` `"smart"` |
+  `"always"`. In smart mode, unaddressed open-mic speech (no wake phrase + no active window) is
+  traced and shown as a faint toast but never answered by the LLM.
+- **Wake word (shipped, transcript-based):** `config.WAKE_PHRASES` matched with word-boundary regex
+  in `main._attention_verdict`. An acoustic model (`core/audio/wakeword.py`, openWakeWord `hey_jarvis`)
+  is written but **not yet wired** — the shipped gate is transcript-based.
+- **Earcons (as-built — shipped 2026-07-05, §0):** `core/audio/earcons.py` + `tts.chime()` — numpy
+  sounds for `listen` / `off` / `ack` / `error` / `ready`. Flag `config.EARCONS`.
 
 ## 8. State machine & lifecycle
 
@@ -791,7 +862,10 @@ The agent can click/type/run on the user's machine, so consent is a first-class 
   card **+ confirm-on-enable** dialog. **Shadow/preview** shows each action in plain text (cancelable)
   before it runs.
 - **Destructive actions confirm with a visual button *and* a spoken prompt — never voice-only** (a
-  misheard "yes" is the nightmare case). Buttons are "Deny / Allow", not "OK/Cancel".
+  misheard "yes" is the nightmare case). Buttons are "Deny / Allow", not "OK/Cancel". **With the
+  open mic,** the spoken "…Say yes or no." prompt CAN be answered by voice (`_awaiting_voice_confirm`
+  + `_confirm_from_audio`); "no" wins; echo-suspect and ambiguous transcripts are ignored (panel
+  buttons + 120s deny-timeout always remain active as the authoritative path).
 - **Live action feed:** narrate every action in plain language, always — it's both the safety surface
   and what makes autonomy feel trustworthy rather than creepy.
 

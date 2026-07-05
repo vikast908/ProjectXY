@@ -80,7 +80,7 @@ def _make_vad():
 
 
 class ContinuousListener:
-    def __init__(self, on_utterance, is_paused, is_speaking=None, on_barge=None,
+    def __init__(self, on_utterance, is_paused, is_speaking=None, on_barge=None, on_status=None,
                  samplerate: int = config.SAMPLE_RATE, silence_ms: int = config.VAD_SILENCE_MS,
                  min_speech_ms: int = config.VAD_MIN_SPEECH_MS, max_utter_ms: int = 15000,
                  preroll_ms: int = config.VAD_PREROLL_MS):
@@ -88,6 +88,7 @@ class ContinuousListener:
         self.is_paused = is_paused                       # HARD pause (user asked to stop listening)
         self.is_speaking = is_speaking or (lambda: False)  # assistant producing output (barge window)
         self.on_barge = on_barge or (lambda: None)       # fired the instant a barge-in is detected
+        self.on_status = on_status or (lambda _s: None)  # 'lost' / 'recovered' — mic device hot-swap
         self.sr = samplerate
         self.silence_ms = silence_ms
         self.min_speech_ms = min_speech_ms
@@ -108,6 +109,34 @@ class ContinuousListener:
 
     def stop(self) -> None:
         self._stop.set()
+
+    def _reopen(self, sd, block, log):
+        """Device hot-swap recovery: the input stream died (headset unplug / Bluetooth
+        switch). Keep retrying a reopen until it works or stop() is called. Every other
+        attempt re-initializes PortAudio to re-scan the device list — but only while the
+        assistant isn't producing audio (terminating PortAudio would cut its playback)."""
+        import time
+        attempt = 0
+        while not self._stop.is_set():
+            time.sleep(config.MIC_RECOVER_INTERVAL_S)
+            attempt += 1
+            if attempt % 2 == 0:
+                try:
+                    from core.audio import tts as _tts
+                    if not _tts.busy():
+                        sd._terminate(); sd._initialize()      # re-enumerate audio devices
+                except Exception:
+                    pass
+            try:
+                stream = sd.InputStream(channels=1, samplerate=self.sr,
+                                        dtype="float32", blocksize=block)
+                stream.start()
+                log(f"mic recovered after {attempt} attempt(s)")
+                return stream
+            except Exception as e:
+                if attempt == 1 or attempt % 10 == 0:
+                    log(f"mic reopen failed (attempt {attempt}): {e}")
+        return None
 
     def _run(self) -> None:
         global _cached_floor
@@ -159,7 +188,33 @@ class ContinuousListener:
                 f"silence_ms={self.silence_ms} barge={config.BARGE_IN}")
 
             while not self._stop.is_set():
-                d, _o = stream.read(block)
+                try:
+                    d, _o = stream.read(block)
+                except Exception as e:
+                    # Input device vanished mid-session (unplug / BT switch). Without recovery
+                    # the thread died silently while the orb still said "listening".
+                    if not config.MIC_RECOVER:
+                        raise
+                    log(f"input stream died ({e}); attempting recovery")
+                    try:
+                        self.on_status("lost")
+                    except Exception:
+                        pass
+                    try:
+                        stream.stop(); stream.close()
+                    except Exception:
+                        pass
+                    buf, capturing, silence, speech = [], False, 0, 0
+                    preroll.clear(); echo_ema = None; barge_ms = 0; in_barge = False
+                    new_stream = self._reopen(sd, block, log)
+                    if new_stream is None:                 # stop() arrived while recovering
+                        break
+                    stream = new_stream
+                    try:
+                        self.on_status("recovered")
+                    except Exception:
+                        pass
+                    continue
                 frame = d.reshape(-1)
                 if frame.size == 0:
                     continue

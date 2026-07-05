@@ -4,6 +4,10 @@ $ErrorActionPreference = "SilentlyContinue"
 $root = "C:\Users\vikas\OneDrive\Documents\MY PROJECTS GITHUB\ProjectXY"
 $py   = "$root\.venv312\Scripts\python.exe"
 
+# Maintenance marker: tells scripts\supervisor.ps1 this stop is INTENTIONAL, so it
+# doesn't relaunch the core mid-update. Removed at the end.
+New-Item -ItemType File -Path "$root\data\.maintenance" -Force | Out-Null
+
 Write-Host "== Stopping ProjectXY (core, engine workers, overlay)..." -ForegroundColor Cyan
 Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   Where-Object { $_.CommandLine -match 'core\.main|_worker|mcp_actuators' } |
@@ -42,6 +46,8 @@ if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyCont
 
 Write-Host "== Starting overlay..." -ForegroundColor Cyan
 Start-Process -FilePath "npm.cmd" -ArgumentList "start" -WorkingDirectory "$root\overlay" -WindowStyle Hidden
+
+Remove-Item "$root\data\.maintenance" -Force -ErrorAction SilentlyContinue   # supervisor may watch again
 
 Write-Host "== Done. Jarvis is restarting - the orb appears shortly; models warm in ~30s." -ForegroundColor Green
 Start-Sleep -Seconds 2

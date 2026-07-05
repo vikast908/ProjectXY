@@ -345,6 +345,9 @@ let hue = 180, intensity = 0.32, tHue = 180, tInt = 0.32;
 let userHue = null;   // null = auto (state-reactive color); a number = user-picked fixed hue
 
 function retarget() {
+  // Core unreachable: the orb must not keep animating as if all is well — go grey/dim
+  // so a dead core is VISIBLE (it silently reconnects and recolors when the core is back).
+  if (offline) { tHue = 0; tInt = 0.04; return; }
   if (special === 'preview') { tHue = 35; tInt = 0.85; }
   else if (speaking) { tHue = 168; tInt = 0.9; }
   else if (agentState === 'active') { tHue = 255; tInt = 0.7; }   // thinking
@@ -375,10 +378,18 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // ---- websocket ----
-let ws = null;
+let ws = null, offline = false, offlineTimer = null;
 function connect() {
   ws = new WebSocket(WS_URL);
-  ws.onclose = () => setTimeout(connect, 1000);
+  ws.onopen = () => {
+    if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = null; }
+    offline = false; retarget();
+  };
+  ws.onclose = () => {
+    // brief reconnects (core restart) shouldn't flicker; >5s down = genuinely offline
+    if (!offlineTimer) offlineTimer = setTimeout(() => { offline = true; retarget(); }, 5000);
+    setTimeout(connect, 1000);
+  };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'state') agentState = m.state;

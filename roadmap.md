@@ -3,6 +3,56 @@
 Living list of things intentionally punted. Newest intent at top. See `design.md`
 §0 (as-built) and `plan.md` §4 (phases) for what's already shipped.
 
+## Production feel & self-healing — ✅ SHIPPED 2026-07-05 (FR-24/25/26; design.md §0)
+
+Evidence: `data/trace.jsonl` audit — 11% junk "..." answers (open mic answering a YouTube video),
+raw error strings spoken verbatim, dead-air multi-step turns, silent mic-thread death on headset unplug.
+All fixed; unit-tested headlessly + verified live (port bound, 2 WS clients, ready chime, no errors).
+
+Shipped:
+- **Attention gate / wake word** (`core/main.py`): `config.ATTENTION_MODE` `"smart"` (default) / `"always"`;
+  `WAKE_PHRASES` (jarvis/hey jarvis/ok jarvis/okay jarvis/jervis; word-boundary matched); conversation
+  window `ATTENTION_WINDOW_S=75s`. Unaddressed speech → trace kind `unaddressed` + WS `{type:"heard",
+  addressed:false}` → panel toast only. Bare "Jarvis" → chime + "Yes?" + window opens. WS `set_attention`;
+  persisted in `ui_prefs.json`.
+- **Earcons** (`core/audio/earcons.py`, `tts.chime()`): numpy-synthesized — listen / off / ack / error /
+  ready. Flag `config.EARCONS` (`PROJECTXY_EARCONS`, default on). Via `_audio_q.put_nowait` — never blocks.
+- **Spoken-error translation** (`core/main.py _friendly_error`, `_deliver_answer`): raw errors never spoken;
+  one human sentence per failure class; junk/empty answers caught. Trace kinds: `empty_answer` /
+  `hermes_error_answer`.
+- **LLM retry** (`core/brain/client.py _retryable`, `stream_round`): transient failures (network, timeout,
+  429, 5xx) retried up to 2× (1s, 3s backoff), but only before any delta has streamed.
+- **Progress narration** (`_progress_narrator`, `PROGRESS_SPEECH_S=12`): "Still working…" / "Almost there…"
+  / "…say stop…" during long silent turns.
+- **Voice yes/no confirms**: `_awaiting_voice_confirm` / `_confirm_from_audio`; "no" wins; echo-suspect /
+  ambiguous transcripts ignored; panel buttons + 120s deny-timeout remain authoritative.
+- **Mic hot-swap recovery** (`core/audio/mic.py`): `MIC_RECOVER`, `MIC_RECOVER_INTERVAL_S=2s`; trace kinds
+  `mic_lost` / `mic_recovered`; spoken "Microphone is back."
+- **Audio ducking** (`core/audio/ducking.py`, pycaw): `DUCK_OTHERS` / `DUCK_FACTOR=0.3`; via `_speaking_monitor`.
+- **Supervisor** (`scripts/supervisor.ps1`): TCP health-check port 8765 every 20s; 2 failures → relaunch;
+  `data/supervisor.log`; registered at logon by `install_autostart.ps1`. `data/.maintenance` marker:
+  written by "Turn off" (core `_shutdown`) and `restart_and_update.ps1` (removed by `run.ps1`) so the
+  supervisor never fights an intentional stop or update.
+- **Ops**: single-instance guard (second core exits loudly on 8765 bind); atomic config writes
+  (`config.save_json`, temp+`os.replace`); `projectxy.log` rotates at 20MB.
+- **Ready signal**: WS `{type:"ready"}` + `tts.chime("ready")` after `_warm_all`; log `[core] warm complete — ready`.
+- **Overlay**: orb goes grey/dim when core unreachable >5s; panel gets Attention setting + "heard" toast +
+  "ready — models warmed" line.
+- **`skills/help.md`**: curated "what can you do" answer with honest limits.
+
+**Remaining deferrals / honest gaps:**
+- **Acoustic wake model** (openWakeWord `hey_jarvis`): `core/audio/wakeword.py` is written but NOT wired
+  into `main.py`. The shipped attention gate is transcript-based (STT-side, not audio-side). An acoustic
+  model would catch "Jarvis" during TTS playback (currently impossible without an open mic). Low priority
+  unless false-trigger rate becomes a problem.
+- **GPU OCR**: still CPU (`onnxruntime` CUDA EP version conflicts with STT stack); the Speculative
+  Perception Cache already removes most of the cost, so this remains deferred.
+- **Log rotation keeps only one generation** (`projectxy.log` + `.1`): sufficient for now; a proper
+  rotating handler can follow if logs grow unmanageable.
+- **Barge-in during TTS with the mic closed**: in `"smart"` mode the mic is gated while TTS plays
+  (old behavior); barge-in (`BARGE_IN`) works but is best with headphones to avoid self-trigger.
+  Real acoustic echo cancellation remains Phase 3.
+
 ## Task-reliability & memory upgrades — ✅ SHIPPED 2026-07-05 (Tiers 1–4; see design.md §0)
 
 From a code + trace + SOTA review (evidence: `data/trace.jsonl` LinkedIn turns 6–13; survey vs

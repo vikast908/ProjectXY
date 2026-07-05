@@ -38,6 +38,17 @@ class RoundResult:
     finish_reason: Optional[str]
 
 
+def _retryable(exc: Exception) -> bool:
+    """Transient API failures worth one silent retry: network drops, timeouts,
+    rate limits, and 5xx. Auth/4xx (other than 429) are NOT — they won't heal."""
+    name = type(exc).__name__
+    if name in ("APIConnectionError", "APITimeoutError", "RateLimitError",
+                "InternalServerError", "ConnectError", "ReadTimeout", "ConnectTimeout"):
+        return True
+    status = getattr(exc, "status_code", None)
+    return status is not None and (status == 429 or status >= 500)
+
+
 def stream_round(
     client,
     messages: list[dict],
@@ -47,7 +58,40 @@ def stream_round(
 ) -> RoundResult:
     """One streaming completion. Blocking — run in a worker thread.
     `effort` overrides config.REASONING_EFFORT for this call (the loop raises it
-    during multi-step task execution)."""
+    during multi-step task execution).
+
+    Transient failures (network blip, 429, 5xx) are retried with backoff — but ONLY
+    while no delta has been surfaced yet: once text streamed to the user/TTS, a
+    retry would re-speak it, so mid-stream failures propagate instead."""
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        streamed = False
+
+        def _delta(t, _on=on_delta):
+            nonlocal streamed
+            streamed = True
+            _on(t)
+
+        try:
+            return _stream_round_once(client, messages, tools, _delta, effort)
+        except Exception as e:
+            last_exc = e
+            if streamed or attempt == 2 or not _retryable(e):
+                raise
+            import time
+            config.dlog(f"[brain] transient API error ({type(e).__name__}: {e}); "
+                        f"retry {attempt + 1}/2 in {1 + 2 * attempt}s")
+            time.sleep(1 + 2 * attempt)
+    raise last_exc or RuntimeError("stream_round: retries exhausted")  # unreachable with attempts>0
+
+
+def _stream_round_once(
+    client,
+    messages: list[dict],
+    tools: Optional[list[dict]],
+    on_delta: Callable[[str], None],
+    effort: Optional[str] = None,
+) -> RoundResult:
     eff = effort or config.REASONING_EFFORT
     kwargs = dict(
         model=config.MODEL,

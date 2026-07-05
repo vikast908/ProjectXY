@@ -18,6 +18,7 @@ faster-whisper>=1.0     # local STT (hotwords + bundled Silero VAD need >=1.1)
 # nvidia-cublas-cu12      # CUDA cuBLAS runtime (GPU STT)
 # nvidia-cudnn-cu12       # cuDNN runtime (GPU STT)
 sounddevice>=0.4        # mic capture + audio playback
+pycaw                   # audio ducking — lowers other apps' volume while the assistant speaks
 imageio-ffmpeg          # bundled ffmpeg — transcodes clone refs (.m4a/.mp3/…) to wav for Chatterbox
 noisereduce             # clean clone refs — background-noise reduction (spectral gating)
 nara_wpe                # clean clone refs — WPE dereverberation (removes echo/room from the reference)

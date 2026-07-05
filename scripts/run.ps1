@@ -7,6 +7,10 @@ $py = Join-Path $root ".venv312\Scripts\python.exe"   # Kokoro voice env (Python
 if (-not (Test-Path $py)) { $py = Join-Path $root ".venv\Scripts\python.exe" }
 if (-not (Test-Path $py)) { $py = "python" }
 
+# An intentional launch re-arms the supervisor (a "Turn off" leaves this marker so
+# scripts\supervisor.ps1 doesn't resurrect a core the user meant to stop).
+Remove-Item (Join-Path $root "data\.maintenance") -Force -ErrorAction SilentlyContinue
+
 # Core service (Python) in its own window
 Start-Process -FilePath $py -ArgumentList "-m", "core.main" -WorkingDirectory $root
 

@@ -85,7 +85,11 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 > dreaming/profile; loop guards: repeat-block, stuck-bail, enforced verify, recitation, honest
 > MAX_ROUNDS; `scripts/passk.py`); a **UI/UX overhaul** (design §10 standard); **configurable
 > voice/accent/speed/effects** (design §7 + `core/audio/effects.py`); and an opt-in **Hermes-Agent
-> brain over ACP** prototype (design §13, branch `hermes-prototype`). See Phase 3 below.
+> brain over ACP** prototype (design §13, branch `hermes-prototype`). Also shipped: a
+> **production-feel hardening pass** (attention gate / wake word, earcons, spoken-error translation,
+> LLM retry, progress narration, voice yes/no confirms, mic hot-swap recovery, audio ducking,
+> supervisor script + `.maintenance` marker, single-instance guard, ready signal, `skills/help.md`
+> — FR-24/25/26; `design.md` §0). See Phase 3 below.
 
 ### Phase 0 — Skeleton & validation
 - **P0.1 OpenRouter smoke-test** — script that calls `deepseek/deepseek-v4-flash` and verifies:
@@ -148,6 +152,14 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
   nova/hud/singularity, fixed molten; the weak ones removed after **offline GL preview**); user orb color
   picker; `scripts/restart_and_update.ps1` (+ Desktop `hermes.bash`/`.bat`) one-shot restart + Hermes git
   sync/update. (design §0)
+- **P3.13 Production-feel hardening** ✅ *(shipped 2026-07-05 — FR-24/FR-25/FR-26)* — attention gate
+  (wake phrase + conversation window; killed the 11%-junk-answer class at source); earcons
+  (`core/audio/earcons.py`, numpy, `tts.chime()`); spoken-error translation (`_friendly_error`,
+  `_deliver_answer`); LLM retry with backoff; progress narration; voice yes/no confirms; mic hot-swap
+  recovery (`MIC_RECOVER`); audio ducking (`core/audio/ducking.py`, pycaw); supervisor
+  (`scripts/supervisor.ps1`, 20s health-check, `.maintenance` marker); single-instance guard; atomic
+  config writes; ready signal (`{type:"ready"}` + chime); `skills/help.md`. Unit-tested headlessly;
+  verified live. (design §0, FR-24/25/26)
 
 ## 5. Risks & mitigations
 - **Model capability (vision/tools) unconfirmed** → P0.1 gates the build; design degrades to UIA/OCR text if vision is absent.

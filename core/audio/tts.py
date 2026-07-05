@@ -142,6 +142,31 @@ def speak(text: str) -> None:
     _q.put((text, _gen))
 
 
+def chime(kind: str) -> None:
+    """Play a short earcon (see core.audio.earcons). Non-blocking. Routed through the
+    same playback queue as speech, so it never fights the reply audio and a stop()
+    purges pending chimes too. No-op when earcons are off or audio is unavailable."""
+    if not config.EARCONS:
+        return
+    try:
+        from core.audio import earcons
+        item = earcons.get(kind)
+        if item is None:
+            return
+        audio, sr = item
+        if _effective_engine() in ("kokoro", "chatterbox"):
+            _ensure_thread()                      # the player thread consumes _audio_q
+            try:                                  # NEVER block the caller (often the event loop):
+                _audio_q.put_nowait((audio, _gen, sr))   # a full queue just drops the chime
+            except queue.Full:
+                config.dlog(f"[tts] chime {kind!r} dropped (audio queue full)")
+        else:                                     # SAPI/pyttsx3 play via COM, not sounddevice —
+            import sounddevice as sd              # a direct one-shot can't collide with them
+            sd.play(audio, sr)
+    except Exception as e:
+        config.dlog(f"[tts] chime failed: {e}")
+
+
 def stop() -> None:
     """Purge the current utterance and everything queued — instantly. Bumping _gen
     under the lock makes already-queued sentences stale: the synth worker aborts

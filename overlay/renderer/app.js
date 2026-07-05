@@ -57,7 +57,28 @@ function handle(m) {
     case 'answer': finalizeAssistant(m.text); break;
     case 'action': addSystem(`${m.status}: ${m.desc}`, m.status); break;
     case 'confirm_request': onConfirm(m); break;
+    case 'heard': showHeard(m); break;          // open-mic speech (incl. ignored/unaddressed)
+    case 'ready': addSystem('ready — models warmed', 'done'); break;
   }
+}
+
+// Transient toast for what the open mic heard but did NOT act on (attention gate) —
+// keeps trust ("did it hear me?") without polluting the chat history.
+let heardTimer = null;
+function showHeard(m) {
+  let el = document.getElementById('heardtoast');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'heardtoast';
+    el.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);' +
+      'background:rgba(40,44,52,.92);color:#cfd6e4;padding:6px 14px;border-radius:16px;' +
+      'font-size:12px;max-width:70%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
+      'z-index:99;pointer-events:none;transition:opacity .4s;';
+    document.body.appendChild(el);
+  }
+  el.textContent = m.addressed ? `“${m.text}”` : `heard (ignored — say “Jarvis”): “${m.text}”`;
+  el.style.opacity = '1';
+  if (heardTimer) clearTimeout(heardTimer);
+  heardTimer = setTimeout(() => { el.style.opacity = '0'; }, 3500);
 }
 
 // ---- state → UI ----
@@ -248,6 +269,7 @@ function fillConfig(m) {
       : '— GPU unavailable, using CPU';
   }
   if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
+  if (m.attention) $('attention').value = m.attention;
   // STT / TTS engine selectors + install-status hints
   if (m.stt_engine) $('sttengine').value = m.stt_engine;
   if (m.stt_engine_effective !== undefined)
@@ -393,6 +415,7 @@ $('cloneremove').onclick = () => {
   if (name && sel.value) send({ type: 'remove_clone_voice', name });
 };
 $('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
+$('attention').onchange = () => send({ type: 'set_attention', value: $('attention').value });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');
 document.querySelectorAll('[data-set]').forEach((b) => {
