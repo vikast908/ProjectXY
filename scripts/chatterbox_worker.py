@@ -19,6 +19,21 @@ def main() -> None:
     try:
         import numpy as np  # noqa: F401
         import torch
+        # resemble-perth sometimes ships PerthImplicitWatermarker=None (its optional watermark
+        # backend failed to import); Chatterbox calls it unconditionally → crash. Install a no-op
+        # so synthesis works. The watermark just tags audio as AI-generated; fine to skip locally.
+        try:
+            import perth
+            if getattr(perth, "PerthImplicitWatermarker", None) is None:
+                class _NoWatermark:
+                    def apply_watermark(self, wav, sample_rate=None, **kw):
+                        return wav
+
+                    def get_watermark(self, *a, **kw):
+                        return None
+                perth.PerthImplicitWatermarker = _NoWatermark
+        except Exception:
+            pass
         from chatterbox.tts import ChatterboxTTS
         device = "cuda" if torch.cuda.is_available() else "cpu"
         model = ChatterboxTTS.from_pretrained(device=device)

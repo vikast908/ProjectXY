@@ -17,7 +17,9 @@ $py = "$venv\Scripts\python.exe"
 Write-Output "Installing chatterbox-tts (this is large; pulls torch 2.6, diffusers, etc.)..."
 & $py -m pip install chatterbox-tts
 Write-Output "Installing CUDA build of torch 2.6.0 for GPU synthesis..."
-& $py -m pip install --index-url https://download.pytorch.org/whl/cu124 torch==2.6.0 torchaudio==2.6.0
+# --force-reinstall: chatterbox-tts pulls torch 2.6.0 CPU first; plain install sees 2.6.0 'already
+# satisfied' and keeps CPU. Force the +cu124 build so it actually uses the GPU.
+& $py -m pip install --force-reinstall --no-deps --index-url https://download.pytorch.org/whl/cu124 torch==2.6.0 torchaudio==2.6.0
 
 Write-Output "Verifying..."
 & $py -c "import torch; from chatterbox.tts import ChatterboxTTS; print('chatterbox OK | cuda:', torch.cuda.is_available())"
