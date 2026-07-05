@@ -58,6 +58,17 @@ persisted, live preview; applies in local and Hermes mode. **Deferred:** more la
 language extensions), and optional cloud engines (Edge free / ElevenLabs) for hundreds more voices —
 declined for now to stay local-first.
 
+## Pluggable speech engines + voice cloning — ✅ SHIPPED 2026-07-05 (design §0, FR-21/FR-22)
+
+Speech is engine-pluggable (Settings): **STT** = Parakeet TDT 0.6B via onnx-asr (best on Indian/non-US
+accents, ~0.8s) | Whisper Large V3 Turbo (GPU via CTranslate2); **TTS** = Chatterbox (natural, cloneable)
+| Kokoro (fast). Conflicting-dep engines (Chatterbox: numpy/torch pins; Parakeet) run in **isolated
+worker venvs** as stdio subprocesses with a parent-PID watchdog + graceful fallback, so the core stays
+clean and voice never breaks. **Voice cloning** = named clones from a ~10s `.wav/.m4a/.mp3` clip,
+auto-cleaned (WPE dereverb + noisereduce) before use. Setup: `scripts/setup_{chatterbox,parakeet}.ps1`.
+**Deferred:** Hindi/other-language TTS (Kokoro has Hindi voices — wire a language route); GPU for the
+onnx-asr STT (CPU is fine at ~0.8s); pre-cleaning clones on add (today it's lazy on first synth).
+
 ## Near-term
 
 - **Email — Gmail in browser** *(deferred 2026-07-04 by request; foundation is ready).*
@@ -81,13 +92,16 @@ single on/off toggle + delete-from-panel).
 
 ## Performance / quality
 
-- **CUDA torch build** — GPU is present but the current torch is CPU-only. A CUDA build
-  would cut STT to ~0.2s and speed Kokoro; ~2.5GB reinstall, do when convenient.
-- **Stronger model for action turns** — deepseek-v4-flash is a budget model; if complex
-  tasks still stumble after skills, route action turns to a stronger model (panel already
-  lets you switch models manually).
-- **silero-vad** — replace energy-VAD endpointing for robustness in noisy rooms. (The energy VAD
-  was hardened in the 2026-07-05 review — no longer latches on a blip — but silero would be sturdier.)
+- **GPU STT** ✅ — Whisper runs on the GPU via CTranslate2 (`nvidia-cublas-cu12` + `nvidia-cudnn-cu12`),
+  ~0.6s/utterance for large-v3-turbo. (Parakeet/onnx-asr STT is CPU at ~0.8s — a GPU onnxruntime is a
+  possible future bump but not needed.) Chatterbox TTS runs on the GPU in its own venv (torch 2.6 cu124).
+- **Silero VAD** ✅ — shipped (bundled with faster-whisper, via onnxruntime); energy is the capture floor
+  and Silero adds detections. Endpointing also got longer end-silence + semantic hold.
+- **GPU OCR** — deferred: onnxruntime's CUDA EP needs a CUDA version that conflicts with the STT stack;
+  OCR stays CPU (the Speculative Perception Cache already removes most of the cost).
+- **Stronger / more reliable brain** — the local deepseek-v4-flash is a budget model; the Hermes brain has
+  been flaky (empty `...` replies). If complex tasks stumble, route action turns to a stronger model (panel
+  switches models) or land a more reliable Hermes.
 
 ## Browser setup notes
 

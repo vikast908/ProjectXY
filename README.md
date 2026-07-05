@@ -12,16 +12,19 @@ docs before the code:
 
 ```
 core/      Python service — state machine, brain (OpenRouter) + optional Hermes-Agent brain (ACP),
-           voice (STT + Kokoro TTS with configurable voice/accent/speed/effects), perception, actions
+           voice: pluggable STT (Parakeet/onnx-asr | Whisper turbo) + pluggable TTS (Chatterbox with
+           voice cloning | Kokoro), configurable voice/accent/speed/effects; perception, actions
            (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills),
-           and mcp_actuators.py (MCP server exposing our Windows actuators to Hermes)
-overlay/   Electron UI — two windows: the ambient orb + a control panel (chat-history sessions;
-           config incl. voice/speed/effect + "Use Hermes brain" toggle; Stop/Interrupt/Clear); Tau theme
+           mcp_actuators.py (MCP server exposing our Windows actuators to Hermes); audio/worker.py +
+           {chatterbox,parakeet}_client.py drive isolated engine-worker venvs
+overlay/   Electron UI — two windows: the ambient orb (14 designs + color picker) + a control panel
+           (chat-history sessions; engine/voice/clone/orb config; "Use Hermes brain"; Stop/Clear); Tau theme
 skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard)
            injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
-scripts/   run.ps1 (launch both) · smoke_test.py (Phase-0 gate) · showtrace.py (read data/trace.jsonl)
-           · passk.py (pass^k consistency harness) · start_chrome_debug.ps1
-           · install_autostart.ps1 (run at logon) · test_e2e.py / inject.py (headless & live testing)
+scripts/   run.ps1 (launch both) · restart_and_update.ps1 (restart + git-sync/update Hermes; Desktop
+           hermes.bash/.bat wrap it) · setup_chatterbox.ps1 / setup_parakeet.ps1 (isolated engine venvs)
+           · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1 · install_autostart.ps1
+           · test_e2e.py / inject.py (headless & live testing)
 ```
 
 > **Current status:** Phases 0–2 built and running; Phase 3 largely in progress — see `design.md` §0
@@ -29,8 +32,11 @@ scripts/   run.ps1 (launch both) · smoke_test.py (Phase-0 gate) · showtrace.py
 > library, a trace log, switchable orb designs, the Tau UI, and a four-store **learning memory**
 > (facts / sessions / skills / lessons — 🧠 Memory panel, `design.md` §12). **2026-07-05:** a memory +
 > task-reliability hardening pass (Tiers 1–4), a UI/UX overhaul (`design.md` §10), **configurable
-> voice / accent / effects** (`design.md` §7), and an opt-in **Hermes-Agent brain over ACP** prototype
-> (`design.md` §13, branch `hermes-prototype`). Next: land Hermes / the Gmail email skill (`roadmap.md`).
+> voice / accent / effects** (`design.md` §7), an opt-in **Hermes-Agent brain over ACP** (`design.md`
+> §13), **pluggable speech engines** (Parakeet/Whisper-turbo STT, Chatterbox/Kokoro TTS with **voice
+> cloning**, isolated worker venvs — FR-21/22), a **Speculative Perception Cache** (7–11× faster desktop
+> perception), GPU STT, an **orb overhaul** (14 designs + color picker), and one-shot restart/Hermes-sync
+> scripts — all in `design.md` §0. Next: land Hermes / the Gmail email skill (`roadmap.md`).
 
 ## Quick start
 

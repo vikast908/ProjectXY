@@ -399,6 +399,53 @@ Speech is now **engine-pluggable**, so the best model for each job can be swappe
   install-status hints; WS `set_stt_engine`/`set_tts_engine`/`set_clone_ref`; persisted; workers warmed
   off-loop on change.
 
+### Update — 2026-07-05 (voice cloning + auto-cleanup, engine hardening, orb overhaul, ops script)
+
+**Voice cloning as named voices** (`core/main.py` clone registry + `core/audio/chatterbox_client.py`).
+- **Named clones**: `data/cloned_voices.json` = `[{name, ref}]`. Panel: a **Cloned voice** dropdown
+  (Built-in + saved clones) with **Add** (name + path) and **✕ remove**; WS `add_clone_voice` /
+  `remove_clone_voice` / `set_clone_ref`. Selecting a clone sets `config.TTS_CLONE_REF` and forces
+  `TTS_ENGINE=chatterbox` (cloning is Chatterbox-only). Validated end-to-end.
+- **Any format**: a reference `.wav/.m4a/.mp3/…` is decoded to 24k mono via bundled **imageio-ffmpeg**.
+- **Auto-cleanup before cloning** (`config.TTS_CLONE_CLEAN`, default on): Chatterbox mimics the room,
+  so every reference is **dereverbed (nara_wpe WPE) + denoised (noisereduce) + high-passed + silence-
+  trimmed (~18s) + normalized** before use, cached by (path, mtime). Measured on a real echoey clip:
+  **noise-floor −75%**, ~3.9s one-time. New deps: `noisereduce`, `nara_wpe` (scipy), `imageio-ffmpeg`.
+- **Non-Latin speech**: `tts.speak()`'s "has a word?" guard is now Unicode (`\w`) — a Hindi/Devanagari
+  reply is no longer silently dropped. (Chatterbox/Kokoro are still English-oriented; true Hindi TTS is
+  a future Kokoro-Hindi-voice add.)
+
+**Engine-worker hardening** (`core/audio/worker.py`, `scripts/*_worker.py`) — from a code review + live bugs:
+- **Barge-in never pins the mic**: `Worker.request()` waits for the response WITHOUT holding the lock, so
+  `stop()` can kill a long/hung synth mid-wait → `busy()` clears → the mic ungates. Chatterbox synth
+  timeout 120→45s.
+- **No permanent disable**: a failed worker spawn now cooldown-retries (30s) instead of disabling the
+  engine for the session; `stop()`/engine-toggle resets it.
+- **GPU-orphan fix (the "stopped listening" crash)**: orphaned workers piled up across restarts and
+  exhausted the 8GB GPU → Chatterbox synth hung → mic gated. Each worker now runs a **parent-PID
+  watchdog** (`PROJECTXY_PARENT_PID`) that self-exits when the core dies (even a force-kill mid-synth), so
+  workers never orphan; `_get()` is locked against double-spawn; `_play_loop` clears the busy flags on any
+  crash. (The remaining "2 workers" is the benign venv-redirector stub, one real worker.)
+- **Parakeet via `onnx-asr`, NOT NeMo** — NeMo hard-crashes on Windows (exit 5, native); onnx-asr runs
+  the same TDT model over ONNX/onnxruntime with no NeMo/torch (`onnx-asr[cpu]` + `huggingface_hub`).
+
+**Orb overhaul** (`overlay/renderer/orb.js`, verified with an offline GL renderer — `scripts/orbshot`-style
+moderngl → PNG, so shaders are judged on-screen not blind):
+- Removed 4 weak designs (veil/neuron/iris/orbital); **molten** fixed (no outer ring). Added 4 verified
+  futuristic ones: **hologram** (rotating wireframe globe), **nova** (starburst), **hud** (radar sweep),
+  **singularity** (black-hole accretion). 14 total.
+- **User orb color**: pick any color (pins the hue; state still drives intensity/animation) or **Reset to
+  default** (state-reactive). Stored in `ui_prefs.orb_color` ("auto" | hue 0-360), WS `set_orb_color`;
+  panel = a real color swatch + Reset (the old disabled color-input rendered as a confusing "line").
+
+**Ops** — `scripts/restart_and_update.ps1` (+ Desktop `hermes.bash`/`hermes.bat` wrappers): stop app +
+Hermes → `git pull` the Hermes checkout + `hermes update` → relaunch. Update runs BEFORE the core starts,
+so the Hermes brain (spawns `hermes acp` from that install) always runs the latest.
+
+**Note (Hermes flakiness):** the Hermes brain intermittently returns empty `...` replies (and once a rude
+one) — a Hermes-side issue, not the voice engines (STT/TTS verified working). The local DeepSeek brain is
+the reliable default; toggle Hermes in Settings.
+
 ---
 
 ## 1. Architecture

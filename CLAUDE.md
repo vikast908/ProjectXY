@@ -75,6 +75,17 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
   breaks). NEVER `pip install chatterbox-tts` into `.venv312` — it downgrades numpy/torch and breaks
   Kokoro + the VAD. Chatterbox's perth watermarker ships as None on this env → the worker patches a
   no-op (else load crashes). Parakeet = onnx-asr (`onnx-asr[cpu]` + `huggingface_hub`); ~0.8s/utterance.
+  Isolated engine venvs live in `%LOCALAPPDATA%\ProjectXY\venvs` (built by `scripts/setup_*.ps1`); each
+  worker self-exits via a **parent-PID watchdog** so GPU workers never orphan (that caused a "mic gated"
+  crash). `worker.request()` waits WITHOUT its lock so `stop()`/barge-in can kill a hung synth.
+- **Voice cloning is NAMED + auto-cleaned** (`data/cloned_voices.json`; panel add/select/remove): every
+  reference (`.wav/.m4a/.mp3` → 24k mono via bundled `imageio-ffmpeg`) is **dereverbed (nara_wpe) +
+  denoised (noisereduce) + trimmed/normalized** before cloning (`config.TTS_CLONE_CLEAN`) — Chatterbox
+  copies the room otherwise. Selecting a clone forces `TTS_ENGINE=chatterbox`.
+- **Orbs: never author shaders blind.** 14 designs in `overlay/renderer/orb.js`; `ui_prefs.orb_color`
+  (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER it first (a moderngl
+  standalone context → PNG, then look) — shipping shaders unseen produced junk once. Keep them seam-free
+  (Cartesian noise or `sin(a*N)`, not raw `atan`).
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
   char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
   once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:
