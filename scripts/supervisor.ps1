@@ -1,4 +1,4 @@
-# ProjectXY supervisor — keeps the always-on core actually always on.
+# ProjectXY supervisor - keeps the always-on core actually always on.
 # Health-checks ws://127.0.0.1:8765 every 20s; after 2 consecutive failures it
 # relaunches the core (and the overlay if Electron is gone). Without this, one
 # unhandled exception (a CUDA hiccup is enough) leaves Jarvis dead until a human
