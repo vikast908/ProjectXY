@@ -25,6 +25,10 @@ loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§
 - **Restart = kill and launch in SEPARATE PowerShell calls.** A PS script that *starts* with a
   `Get-CimInstance … | Stop-Process` pipeline exits **255** (kills the core, then dies before
   relaunching → nothing running). Kill in one call, launch in another.
+- **One-shot restart + Hermes sync:** `scripts/restart_and_update.ps1` (the user's Desktop `hermes.bash`
+  wraps it) stops app+Hermes, `git pull`s the Hermes checkout (NousResearch/hermes-agent) + runs
+  `hermes update`, then relaunches core+overlay. Update runs BEFORE the core starts, so the Hermes brain
+  (which spawns `hermes acp` from that install) always gets the latest.
 - Overlay auto-reconnects (~1 s) → expect **2 WS clients** (orb + panel). Changing the STT model
   triggers a one-time ~150 MB download (pre-download or the first turn stalls).
 
