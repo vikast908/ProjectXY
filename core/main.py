@@ -23,6 +23,10 @@ from core.state import State, StateMachine
 PREVIEW_SECONDS = 0.8
 MAX_HISTORY = 60
 _SENTENCE_END = re.compile(r"[^.!?\n]*[.!?\n]")
+# Voice pause intent (FR-5: pause "via voice") — handled locally, before the brain.
+# Conservative exact-phrase match: a mishear must not pause the assistant.
+_PAUSE_PHRASES = {"pause listening", "stop listening", "pause the mic", "mute the mic",
+                  "stop the mic", "go to sleep", "pause yourself"}
 
 
 class App:
@@ -44,6 +48,12 @@ class App:
         self.orb_design = _ui.get("orb", "plasma")                      # persisted overlay orb style
         self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
         self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
+        if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
+        if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
+        try:
+            if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
+        except (TypeError, ValueError):
+            pass
 
         # agent context
         self.history: list[dict] = []     # OpenAI-format messages (system added separately)
@@ -94,7 +104,7 @@ class App:
             from core.brain.hermes_acp import HermesBrain
             self.hermes = HermesBrain(self)
             if self.hermes_mode:
-                self._spawn(asyncio.to_thread(self.hermes.start))   # warm the ACP session at boot
+                self._spawn(self._warm_hermes_and_report())   # warm the ACP session at boot + pill
         except Exception as e:
             print(f"WARNING: Hermes brain init failed ({e}).")
 
@@ -114,11 +124,7 @@ class App:
         self.clients.add(ws)
         config.dlog(f"[ws] client connected (total={len(self.clients)})")
         await self._send(ws, {"type": "state", "state": self.sm.state.value})
-        await self._send(ws, {"type": "capabilities",
-                              "mic": mic.available(), "stt": stt.available(),
-                              "tts": tts.available(), "brain": self.brain is not None,
-                              "vision_helper": bool(config.VISION_MODEL),
-                              "actions": self.enable_actions, "shadow": self.shadow_mode})
+        await self._send(ws, self._caps_msg())
         await self._send(ws, self._config_msg())
         await self._send(ws, self._history_msg())
         await self._send(ws, self._sessions_msg())
@@ -182,7 +188,8 @@ class App:
         try:
             (config.DATA_DIR / "ui_prefs.json").write_text(
                 json.dumps({"orb": self.orb_design, "memory": self.memory_on,
-                            "hermes": self.hermes_mode}))
+                            "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
+                            "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT}))
         except Exception:
             pass
 
@@ -192,11 +199,41 @@ class App:
             return self.hermes
         return self.brain
 
+    def _caps_msg(self) -> dict:
+        caps = {"type": "capabilities",
+                "mic": mic.available(), "stt": stt.available(),
+                "tts": tts.available(), "brain": self.brain is not None,
+                "vision_helper": bool(config.VISION_MODEL),
+                "actions": self.enable_actions, "shadow": self.shadow_mode}
+        if self.hermes_mode:                       # live ACP session status (pill in the panel)
+            caps["hermes"] = bool(self.hermes is not None and self.hermes.available())
+        return caps
+
+    async def _warm_hermes_and_report(self):
+        """Warm the Hermes ACP session off-loop, then refresh the capability pills."""
+        try:
+            await asyncio.to_thread(self.hermes.start)
+        finally:
+            await self.emit(self._caps_msg())
+
     def _config_msg(self) -> dict:
+        from core.audio import effects
         return {"type": "config", "model": config.MODEL,
                 "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
                 "shadow": self.shadow_mode, "actions": self.enable_actions,
-                "hermes": self.hermes_mode}
+                "hermes": self.hermes_mode,
+                "voice": config.TTS_VOICE, "speed": config.TTS_SPEED, "effect": config.TTS_EFFECT,
+                "voices": config.VOICE_CATALOG, "effects": effects.CATALOG}
+
+    def _preview_voice(self) -> None:
+        """Speak a short line in the newly-chosen voice/speed/effect (skip mid-turn)."""
+        if self._turn_busy():
+            return
+        try:
+            tts.stop()
+            tts.speak("This is how I sound now.")
+        except Exception:
+            pass
 
     def _history_msg(self) -> dict:
         return {"type": "history", "turns": self.memory.recent_turns(self.session_id, 40)}
@@ -208,6 +245,7 @@ class App:
     def _memory_msg(self) -> dict:
         from core.brain import skills
         return {"type": "memory", "on": self.memory_on,
+                "profile": self.memory.kv_get("profile"),
                 "facts": self.memory.get_facts(200),
                 "lessons": self.memory.get_lessons(200),
                 "skills": [{"name": s["name"], "triggers": ", ".join(s["triggers"])} for s in skills.load()],
@@ -310,8 +348,9 @@ class App:
             self.hermes_mode = bool(m.get("on"))
             self._save_ui()
             if self.hermes_mode and self.hermes is not None:
-                self._spawn(asyncio.to_thread(self.hermes.start))   # warm on enable
+                self._spawn(self._warm_hermes_and_report())         # warm on enable + refresh pill
             await self.emit_config()
+            await self.emit(self._caps_msg())
         elif t == "set_model":
             if m.get("value"):
                 config.MODEL = m["value"]
@@ -323,6 +362,19 @@ class App:
             if m.get("value"):
                 config.REASONING_EFFORT = m["value"]
             await self.emit_config()
+        elif t == "set_voice":
+            if m.get("value"):
+                config.TTS_VOICE = m["value"]
+            self._save_ui(); await self.emit_config(); self._preview_voice()
+        elif t == "set_speed":
+            try:
+                config.TTS_SPEED = max(0.5, min(2.0, float(m.get("value", 1.0))))
+            except (TypeError, ValueError):
+                pass
+            self._save_ui(); await self.emit_config(); self._preview_voice()
+        elif t == "set_effect":
+            config.TTS_EFFECT = m.get("value", "none") or "none"
+            self._save_ui(); await self.emit_config(); self._preview_voice()
         elif t == "get_history":
             await self.emit(self._history_msg())
         elif t == "get_config":
@@ -343,6 +395,9 @@ class App:
             self._save_ui()
             await self.emit({"type": "memory_state", "on": self.memory_on})
         elif t == "get_memory":                 # Memory panel snapshot
+            await self.emit(self._memory_msg())
+        elif t == "set_profile":                # user-edited profile (design §12: editable memory)
+            self.memory.kv_set("profile", str(m.get("value", ""))[:600])
             await self.emit(self._memory_msg())
         elif t == "delete_fact":
             if m.get("id") is not None:
@@ -552,6 +607,16 @@ class App:
         if not text.strip():
             return
         trace.new_turn(source, text)
+        # Voice pause (FR-5) — local intent, no LLM, no session created for it.
+        norm = re.sub(r"[^a-z ]", "", text.lower()).strip()
+        if norm in _PAUSE_PHRASES:
+            await self.emit({"type": "transcript", "role": "user", "text": text})
+            await self._stop_listening()
+            self.sm.to(State.PAUSED)
+            tts.speak("Paused. Press control alt P, or click the orb, to resume.")
+            await self.emit({"type": "transcript", "role": "assistant",
+                             "text": "Paused — Ctrl+Alt+P or click the orb to resume."})
+            return
         brain = self._active_brain()
         if brain is None:
             await self.emit({"type": "transcript", "role": "assistant",
@@ -569,8 +634,11 @@ class App:
         answer = ""
         try:
             config.dlog(f"turn: brain start (hermes={self.hermes_mode})")
-            answer = await asyncio.wait_for(brain.run_turn(text),
-                                            timeout=(300 if self.hermes_mode else 120))
+            answer = await asyncio.wait_for(
+                brain.run_turn(text),
+                # Hermes runs a whole tool-calling task per turn; give run_turn's own
+                # timeout+reset room to fire first (+30s margin) instead of the core killing it.
+                timeout=(config.HERMES_TURN_TIMEOUT + 30 if self.hermes_mode else 120))
             config.dlog(f"turn: brain done answer={answer[:80]!r}")
             trace.event("answer", text=answer)
             await self.emit({"type": "answer", "text": answer})
@@ -594,6 +662,16 @@ class App:
                                  "text": f"[error: {e}]"})
         finally:
             self.sm.to(State.LISTENING)
+            # Hermes keeps its own context, but the panel's session history (and a later
+            # switch back to the local brain) live in OUR store — persist the exchange,
+            # which the local Brain does itself via history_add_user/assistant.
+            if self.hermes_mode and self.session_id is not None:
+                self.memory.add_turn(self.session_id, "user", text)
+                self.history.append({"role": "user", "content": text})
+                if answer:
+                    self.memory.add_turn(self.session_id, "assistant", answer)
+                    self.history.append({"role": "assistant", "content": answer})
+                self._trim()
             self._spawn(self.emit_sessions())   # refresh sidebar (count/order)
             # Remember whether this turn drove the browser (continuation lock next turn, item 12).
             self._last_turn_used_browser = any(str(t).startswith("browser_") for t in self._turn_tools)

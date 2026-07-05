@@ -145,14 +145,21 @@ _REFLECT_SYS = (
 )
 
 
+_CORRECTION_CUES = ("no,", "no.", "not ", "i said", "i meant", "wrong", "actually")
+
+
 def reflect(store, session_id, user_text, answer, outcomes, prior=None) -> None:
     """Learning loop: write facts + lessons from the just-finished turn. `outcomes` is a
     list of {tool, ok, result} for the turn (failures are the strongest lesson signal);
     `prior` is {"user","answer"} of the PREVIOUS turn so a correction of it is learnable."""
     outcomes = outcomes or []
     fails = [o for o in outcomes if not o.get("ok")]
-    if len(user_text) < 12 and not fails and not prior:
-        return                                     # trivial turn, nothing to learn
+    if len(user_text) < 12 and not fails:
+        # Trivial turn ("Okay.") → skip the LLM call — UNLESS it reads like a short
+        # correction of the previous turn ("no, X", "I said Y"), which is worth learning.
+        t = user_text.lower()
+        if not (prior and any(c in t for c in _CORRECTION_CUES)):
+            return
     ctx = ""
     if prior and prior.get("user"):
         ctx += (f"Previous user turn: {prior['user']}\n"
@@ -241,12 +248,14 @@ def _upsert_fact(store, kind, text, keywords, session_id) -> bool:
 
 # --- lessons at action time (design §12: 'lesson before a matching action') --
 
-def lessons_for_action(store, tool, context_text: str = "", limit: int = 2) -> str:
+def lessons_for_action(store, tool, context_text: str = "", limit: int = 2,
+                       lessons=None) -> str:
     """A short reminder from stored lessons matching THIS tool (+ context), injected when
-    the agent is about to act with that tool. Returns '' if nothing relevant."""
+    the agent is about to act with that tool. Returns '' if nothing relevant. Pass
+    `lessons` (a per-turn snapshot) to avoid re-reading the table on every tool call."""
     toks = _tokens(f"{tool} {context_text}")
     scored = []
-    for l in store.get_lessons():
+    for l in (lessons if lessons is not None else store.get_lessons()):
         lt = _tokens(f"{l['mistake']} {l['correction']} {l.get('tool') or ''} {l.get('keywords') or ''}")
         score = len(toks & lt) + (3 if (l.get("tool") or "") == tool else 0)
         if score > 0:

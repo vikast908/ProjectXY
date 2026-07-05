@@ -38,6 +38,7 @@ class HermesBrain:
         self._wlock = threading.Lock()
         self._start_lock = threading.Lock()
         self._cur_text: list[str] = []       # current turn's streamed assistant text
+        self._queued_ack = False             # Hermes replied "Queued …" (a prior turn is running)
         self._stderr_tail: list[str] = []
         self._alive = False
 
@@ -99,6 +100,19 @@ class HermesBrain:
         self._proc = None
         self._sid = None
 
+    def _hard_reset(self) -> bool:
+        """Respawn the ACP session. A `session/cancel` does NOT reliably unwind a turn that
+        is deep in tool calls (observed: it stays 'running', so every later prompt queues
+        forever). Killing + re-initializing the subprocess is the dependable way out. Blocking;
+        call via asyncio.to_thread. Returns True if a fresh session came up."""
+        trace.event("hermes_hard_reset")
+        config.dlog("[hermes] hard-reset: respawning ACP session")
+        try:
+            self.stop()
+        except Exception:
+            pass
+        return self.start()
+
     # --- transport -----------------------------------------------------------
     def _send(self, obj: dict) -> None:
         with self._wlock:
@@ -153,9 +167,12 @@ class HermesBrain:
                 ev = self._events.get(mid)
                 if ev:
                     ev.set()
-        # stdout closed → process gone
-        self._alive = False
-        self._sid = None
+        # stdout closed → process gone. Only clear shared state if we're still the current
+        # proc — a _hard_reset() may have already swapped in a fresh proc + session, and the
+        # dying old reader must not stomp the new session id to None.
+        if self._proc is proc or self._proc is None:
+            self._alive = False
+            self._sid = None
         config.dlog("[hermes] ACP process ended")
 
     # --- streaming updates ---------------------------------------------------
@@ -164,10 +181,17 @@ class HermesBrain:
         if kind == "agent_message_chunk":
             content = update.get("content") or {}
             text = content.get("text") if isinstance(content, dict) else ""
-            if text:
-                self._cur_text.append(text)
-                # Same path the local Brain uses → sentence-chunk → Kokoro + overlay.
-                self.app.loop.call_soon_threadsafe(self.app.on_assistant_delta, text)
+            if not text:
+                return
+            self._cur_text.append(text)
+            # "Queued for the next turn. (N queued)" is Hermes's busy-ack, not an answer —
+            # never speak or show it (else a stuck turn spams the panel + voice).
+            if "".join(self._cur_text).lstrip().lower().startswith("queued for the next turn"):
+                self._queued_ack = True
+                return
+            if self._queued_ack:
+                return
+            self.app.loop.call_soon_threadsafe(self.app.on_assistant_delta, text)  # → Kokoro + overlay
         elif kind in ("tool_call", "tool_call_update"):
             title = update.get("title") or update.get("kind") or "working"
             status = update.get("status") or "running"
@@ -217,19 +241,36 @@ class HermesBrain:
             ok = await asyncio.to_thread(self.start)
             if not ok:
                 return "[Hermes is unavailable — check the hermes install or switch off Hermes mode]"
-        self._cur_text = []
-        try:
-            await asyncio.to_thread(
-                self._rpc, "session/prompt",
-                {"sessionId": self._sid, "prompt": [{"type": "text", "text": user_text}]},
-                180,
-            )
-        except Exception as e:
-            trace.event("hermes_prompt_err", err=str(e)[:300], stderr=self._stderr_tail[-20:])
-            trace.error("hermes_prompt", e)
-            await self.app.finish_speaking()
-            return f"[Hermes error: {e}]"
+        for attempt in range(2):
+            self._cur_text = []
+            self._queued_ack = False
+            try:
+                await asyncio.to_thread(
+                    self._rpc, "session/prompt",
+                    {"sessionId": self._sid, "prompt": [{"type": "text", "text": user_text}]},
+                    config.HERMES_TURN_TIMEOUT,
+                )
+            except Exception as e:
+                trace.event("hermes_prompt_err", err=str(e)[:300], stderr=self._stderr_tail[-20:])
+                # Timeout / transport error leaves Hermes stuck 'running' → everything after
+                # queues forever, and session/cancel doesn't reliably unwind a deep turn. So
+                # HARD-RESET (respawn) — the next turn starts clean. Don't retry a heavy prompt
+                # that just timed out; surface the error and move on.
+                await asyncio.to_thread(self._hard_reset)
+                await self.app.finish_speaking()
+                return f"[Hermes error: {e}]"
+            if not self._queued_ack:
+                break
+            # Our prompt queued behind a still-running / stuck turn. cancel() first (cheap); if
+            # the retry ALSO queues, the session is wedged, so respawn it before trying again —
+            # the user's request then runs on a clean session instead of piling up "(N queued)".
+            trace.event("hermes_queued_cancel", attempt=attempt)
+            config.dlog("[hermes] prompt queued; cancelling + resetting, then retrying")
+            self.cancel()
+            await asyncio.to_thread(self._hard_reset)
         await self.app.finish_speaking()
+        if self._queued_ack:
+            return ""     # still queued after a reset+retry — stay silent, never surface the ack
         return "".join(self._cur_text).strip()
 
     def cancel(self) -> None:

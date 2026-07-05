@@ -43,6 +43,9 @@ class Brain:
         app._turn_tools = []
         app._turn_reminders = set()   # action-time lessons already injected this turn (no repeats)
         app._turn_failed_sigs = set() # (tool,args) that already failed this turn — never repeat them
+        # One lessons snapshot per turn — lessons don't change mid-turn, and re-reading the
+        # table on every tool call was a redundant sync read on the event loop.
+        turn_lessons = app.memory.get_lessons() if app.memory_on else []
         if app.active_memory_block:
             trace.event("memory_recall", chars=len(app.active_memory_block))
 
@@ -150,7 +153,8 @@ class Brain:
                 # Appended AFTER the real result so the failure marker check above is unaffected.
                 model_text = out["text"]
                 if app.memory_on:
-                    reminder = mind.lessons_for_action(app.memory, tc.name, str(tc.args))
+                    reminder = mind.lessons_for_action(app.memory, tc.name, str(tc.args),
+                                                       lessons=turn_lessons)
                     if reminder and reminder not in app._turn_reminders:
                         app._turn_reminders.add(reminder)
                         trace.event("lesson_injected", tool=tc.name)

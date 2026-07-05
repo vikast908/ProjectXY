@@ -28,6 +28,36 @@ desktop; needs robust divergence detection; replay-**as-plan** ships now. Per-it
 write-approval (today: global toggle + delete-from-panel). **Not worth it locally:** temporal knowledge
 graphs, embeddings-first retrieval, multi-agent (~15× tokens), RL fine-tuning.
 
+## Hermes-Agent brain — ⏳ PROTOTYPE 2026-07-05 (branch `hermes-prototype`; design §13)
+
+Opt-in "Hermes brain" mode: ProjectXY as a thin voice/overlay client of a local **Hermes Agent** over
+ACP, with our Windows actuators exposed to it via an MCP server and Hermes's approvals routed to our
+visual+spoken confirm. Built + de-risked: persistent-session latency ~1.2s/turn (100% prompt cache),
+actuator MCP called live (`mcp_projectxy_capture_screen`), approval dialog fired on a file edit,
+memory/skills migration trivial (Hermes already richer — ~220 skills); native Hermes updated to latest.
+Hardened 2026-07-05 after live actuation testing: **600s configurable per-turn budget** + **session
+self-heal** (`_hard_reset()` respawns the ACP subprocess on a timeout/error/wedge — no more stuck queue,
+no manual restart); actuator MCP driven live in Hermes mode (`capture_screen`/`press_keys`/`type_text`)
+for real desktop tasks (screenshot-describe, open-app). Reversible; the local Brain remains the default.
+**Deferred / next:**
+- **Complex GUI-task reliability** — record+edit a video (ShadowPlay/Recordly) did NOT reliably complete:
+  the budget model wanders in vision/click GUI navigation and ShadowPlay's manual capture must be enabled.
+  Approaches: deterministic hotkeys (Game Bar `Win+Alt+R`) over GUI buttons, a higher-tier model for the
+  edit step, or a CLI/ffmpeg edit path. (GUI video-editing is the least-reliable actuation.)
+- Decide the **single source of truth for memory** (Hermes vs ProjectXY) — today Hermes owns it in Hermes mode.
+- Optional **cua-driver** install for Hermes-native background desktop control (our MCP covers gaps meanwhile).
+- Validate the actuator MCP for **write** actions end-to-end (read path validated; approvals gate writes).
+- Optional **`api_server` (HTTP)** transport as an alternative to ACP.
+- **Land the branch** (PR / merge) once the source-of-truth decision is made.
+
+## Voice output — ✅ SHIPPED 2026-07-05 (design §7, FR-19)
+
+Selectable **voice & accent** (18 US/UK Kokoro voices, m/f), **speed**, and local numpy **effects**
+(deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper) — panel pickers,
+persisted, live preview; applies in local and Hermes mode. **Deferred:** more languages (need `misaki`
+language extensions), and optional cloud engines (Edge free / ElevenLabs) for hundreds more voices —
+declined for now to stay local-first.
+
 ## Near-term
 
 - **Email — Gmail in browser** *(deferred 2026-07-04 by request; foundation is ready).*

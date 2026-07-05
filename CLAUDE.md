@@ -7,8 +7,10 @@ lessons list and current state. These rules exist because we already hit each fa
 **What this is:** "Jarvis", an always-on Windows 11 voice + screen overlay agent. A Python **core**
 (`python -m core.main`, WebSocket `127.0.0.1:8765`) + an Electron **overlay** (ambient orb + control
 panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper `distil-small.en`;
-TTS = Kokoro (local); browser control = Playwright/CDP. Doc set: `prd.md` → `design.md` (§0 = as-built)
-→ `plan.md` → `roadmap.md`.
+TTS = Kokoro (local, **voice/accent/speed/effect configurable** — §Voice); browser control =
+Playwright/CDP. **Optional:** route turns to a local **Hermes Agent** over ACP instead of the built-in
+loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§0 = as-built) → `plan.md`
+→ `roadmap.md`.
 
 ## Running & restarting (do it exactly — these traps cost real time)
 
@@ -44,11 +46,30 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
 - **Speech:** sanitize at the single choke point `tts.speak()` (never make callers strip markdown).
   Keep answers concise via the **prompt** (voice-first summary) — do NOT truncate and say "the rest
   is on your screen" (removed; the user is listening, may have no panel). It's a voice assistant.
+- **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
+  char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
+  once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:
+  deep/chipmunk/echo/reverb/robot/telephone + drama/horror/radio/whisper presets). `tts.py` caches a
+  KPipeline **per accent** and is **pipelined**: sentence N+1 synthesizes while N plays (synth producer →
+  `_audio_q` → `_play_loop`; stop() gen-purges both; `busy()` spans the whole pipeline so the mic gate
+  can't flicker). Panel pickers → WS `set_voice`/`set_speed`/`set_effect`, persisted, live preview.
+  Applies in BOTH local and Hermes mode. Saying "pause listening"/"go to sleep" pauses locally (no LLM).
+- **Task-loop reliability is enforced in `brain/loop.py`, not just prompted** (a budget model won't
+  self-verify or stop looping on prompt alone): never repeat an identical failed `(tool,args)` in a turn
+  (`_turn_failed_sigs`); **bail honestly after `FAIL_BUDGET` failures** instead of grinding to
+  `MAX_ROUNDS`; **enforce a post-condition read** before the model may claim success after a mutating
+  action (`browser_type` also reads the field back); **recite the goal** after `RECITE_AFTER` rounds;
+  browser **entry-routing** + continuation lock (see below).
 - **Web tasks = browser tools only.** `capture_screen` is blind inside web pages (returns just the
   browser frame); it warns when the foreground is a browser. Use `browser_read`/`browser_click`/
   `browser_type`. Never `type_text`/`press_keys` for web input — pyautogui types into the focused OS
   window and can leak keystrokes into the wrong app (a post once landed in the terminal). This is now
   **enforced** in `tools._dispatch`: a browser task locks out desktop actuators (media keys exempt).
+  `uia.foreground_is_browser()` detects a browser by **process name** (chrome/msedge/firefox/…), not
+  just window title; the loop **steers to browser tools at turn start** when a browser is foreground and
+  keeps the lock across a follow-up turn (`_last_turn_used_browser`). **Gotcha:** `browser_*` drives a
+  **separate automation Chrome** (`data/chrome-automation`), NOT necessarily the tab you're looking at —
+  to play/pause a video already on screen use a **media key** (`press_keys 'playpause'`), not browser nav.
 - **Power controls:** tray + panel offer "Run in background" (hide overlay, keep hotkeys) and
   "Turn off" (WS `shutdown` → core `os._exit`, then Electron quits).
 
@@ -71,15 +92,62 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
 - Fire-and-forget coroutines must keep a strong ref (`self._spawn` / `_bg_tasks`) or the loop can GC
   them mid-flight. The sqlite `Store` is one shared connection — every access goes through its `_lock`.
 
-## Memory (design §12, shipped)
+## Memory (design §12, shipped + hardened)
 
 Four stores in `core/memory/`: **facts** + **lessons** (`store.py` tables), **sessions** (episodic,
-FTS5), **skills** (procedural = `skills/*.md`, incl. agent-written `auto-*.md`). `mind.py` does
-recall (injected as a system message after skills, sync/no-LLM), and the learning loop — `reflect`
-(facts+lessons), `summarize_session`, `propose_skill` — all cheap JSON LLM calls run via `to_thread`
-in the background (`_learn_bg` / `_summarize_bg`), never blocking a turn. Tools: `remember`/`recall`.
-Toggle: `app.memory_on` (persisted in `ui_prefs.json`); off = no recall/auto-learn but keeps stored
-memory. It's all local SQLite (`data/`, gitignored) — memory never leaves the machine.
+FTS5), **skills** (procedural = `skills/*.md`, incl. agent-written `auto-*.md`). `mind.py` does recall
+(injected as a system message after skills, sync/no-LLM) + the background learning loop (cheap JSON LLM
+via `to_thread` in `_learn_bg`, never blocking a turn). Tools: `remember`/`recall`. Local SQLite only
+(`data/`, gitignored) — never leaves the machine. Toggle `app.memory_on` (`ui_prefs.json`); off = no
+recall/auto-learn, stored memory kept. **In Hermes mode this loop is skipped — Hermes owns memory.**
+
+As-built the loop now exceeds the original §12 (all local, all off the turn):
+- **Learns from EVERY non-trivial turn** — incl. failed / canceled / empty-answer ones (strongest
+  signal); `reflect` sees the PREVIOUS exchange so a correction ("I said agentic, not authentic")
+  becomes a fact + lesson (+ an STT-correction term via `stt.append_terms`, persisted in `mem_kv`).
+- **Consolidation, not append+dedup:** `_upsert_fact` reconciles each new fact vs. its neighbors →
+  ADD / UPDATE(supersede) / SKIP (`mem_facts.valid_to`/`superseded_by`). **Keyword enrichment**
+  (`keywords` col) makes recall paraphrase-robust; `search_turns` is `ORDER BY rank`.
+- **Action-time lessons:** a matching lesson is injected into the tool result as the agent acts with
+  that tool (`mind.lessons_for_action`).
+- **Dreaming:** `_dream_loop` every `MEM_DREAM_MINUTES` summarizes idle sessions + synthesizes an
+  editable user **profile** (`mem_kv`) injected each turn; sessions also summarize on shutdown.
+- **Measure:** `scripts/passk.py` = a pass^k consistency harness (drives the running core N× per task).
+
+## Hermes mode (optional brain, opt-in — prototype)
+
+Instead of the built-in loop, ProjectXY can be a thin **voice/overlay client of Hermes Agent**
+(NousResearch, installed at `%LOCALAPPDATA%\hermes`). Toggle "Use Hermes brain" in Settings / WS
+`set_hermes` / `PROJECTXY_HERMES=1` (persisted `ui_prefs.hermes`). Off by default; local loop untouched.
+- **Transport:** `core/brain/hermes_acp.py` (`HermesBrain`) drives a persistent `hermes acp` subprocess
+  over ACP (newline-delimited JSON-RPC: `initialize` → `session/new` → `session/prompt`, streaming
+  `agent_message_chunk`). Streams through the SAME `on_assistant_delta` → Kokoro/overlay path, so voice
+  + effects still apply. Warmed at boot; barge-in sends `session/cancel`; `_active_brain()` selects it.
+  Steady-state ~1.2–1.7s/turn (100% prompt-cache); the first turn after warm is slow — warm before talking.
+  Each turn is ONE `session/prompt` capped at `HERMES_TURN_TIMEOUT` (600s) — a complex task (record+edit a
+  video) is a single long turn, so don't set this low.
+- **Our actions stay available:** `core/mcp_actuators.py` = an MCP stdio server exposing our Windows
+  actuators (capture_screen / press_media_key / press_keys / type_text / click_element). `PROJECTXY_
+  HERMES_ACTUATORS=1` → passed to Hermes at `session/new` (`config.HERMES_MCP_SERVERS`); launched with
+  the repo on `sys.path` so cwd is irrelevant. Hermes calls them as `mcp_projectxy_*`.
+- **Approvals:** Hermes `session/request_permission` is routed to ProjectXY's visual+spoken confirm
+  (§9) — safe actions auto-run, edits/dangerous commands prompt. `PROJECTXY_HERMES_AUTO_APPROVE=1` bypasses.
+- **Self-heal (wedge/stuck-queue fix):** `session/cancel` does NOT reliably unwind a turn deep in tool
+  calls — it stays `running` so every later prompt gets "Queued for the next turn (N)" forever. `run_turn`
+  now **hard-resets** (respawns the ACP subprocess via `_hard_reset()`) on a prompt timeout/error or a
+  wedge, then retries once on the fresh session; queued-acks are never spoken/shown. The `_reader` cleanup
+  is guarded so a dying old reader can't null the new session id. No manual core restart needed anymore.
+- **Config:** `HERMES_ACP_CMD` (default native venv `hermes.exe`), `HERMES_ACP_CWD` (default home),
+  `HERMES_TURN_TIMEOUT` (per-turn cap, 600s).
+- **Actuation ceiling:** simple desktop tasks work via our MCP (screenshot-describe, open-app; the budget
+  model mixes them with Hermes's terminal/browser tools). **Complex GUI tasks don't** — record+edit a
+  video (ShadowPlay/Recordly) has the model wandering in vision/click navigation without finishing. Prefer
+  deterministic hotkeys (Game Bar `Win+Alt+R`) / a higher-tier model / a CLI edit for those.
+- **Gotchas:** a running `hermes acp` / Desktop / gateway is a `hermes.exe` that **locks the venv exe →
+  `hermes update` fails until it's stopped**. Only `hermes.cancel()` an **in-flight** turn (cancelling
+  before a fresh prompt trips a Hermes NoneType bug; use `_hard_reset()` to recover a wedged session).
+  It's a fast-moving 3rd-party product; updates restart its gateway. Prototype lives on the
+  `hermes-prototype` git branch.
 
 ## Update discipline
 

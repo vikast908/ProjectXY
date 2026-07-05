@@ -6,25 +6,31 @@ docs before the code:
 - **[`prd.md`](prd.md)** — what & why (requirements)
 - **[`design.md`](design.md)** — how it works & looks (architecture + UI/UX; §0 is the as-built truth)
 - **[`plan.md`](plan.md)** — build order & how to start
-- **[`roadmap.md`](roadmap.md)** — deferred / next (Gmail email, memory system, perf)
+- **[`roadmap.md`](roadmap.md)** — deferred / next (Hermes integration, Gmail email, perf)
 
 ## Layout
 
 ```
-core/      Python service — state machine, brain (OpenRouter), voice, perception, actions
-           (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills)
-overlay/   Electron UI — two windows: the ambient orb + a control panel (chat-history sessions,
-           config, Stop/Interrupt/Clear); Tau light theme
+core/      Python service — state machine, brain (OpenRouter) + optional Hermes-Agent brain (ACP),
+           voice (STT + Kokoro TTS with configurable voice/accent/speed/effects), perception, actions
+           (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills),
+           and mcp_actuators.py (MCP server exposing our Windows actuators to Hermes)
+overlay/   Electron UI — two windows: the ambient orb + a control panel (chat-history sessions;
+           config incl. voice/speed/effect + "Use Hermes brain" toggle; Stop/Interrupt/Clear); Tau theme
 skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard)
-           injected per task; hot-reload — edit to improve behavior
-scripts/   smoke_test.py (Phase-0 gate) · showtrace.py (read data/trace.jsonl) · start_chrome_debug.ps1
+           injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
+scripts/   run.ps1 (launch both) · smoke_test.py (Phase-0 gate) · showtrace.py (read data/trace.jsonl)
+           · passk.py (pass^k consistency harness) · start_chrome_debug.ps1
+           · install_autostart.ps1 (run at logon) · test_e2e.py / inject.py (headless & live testing)
 ```
 
-> **Current status:** Phases 0–2 are built and running; see `design.md` §0 (as-built) and `plan.md`
-> §4 (roadmap). Includes sessions chat history, browser control (CDP), a per-task skill library,
-> a trace log, switchable orb designs, and the Tau UI — hardened by a max-effort code review
-> (2026-07-05), and now a four-store **learning memory** (facts / sessions / skills / lessons —
-> `design.md` §12, viewable in the 🧠 Memory panel). Next up: the Gmail email skill (`roadmap.md`).
+> **Current status:** Phases 0–2 built and running; Phase 3 largely in progress — see `design.md` §0
+> (as-built) and `plan.md` §4. Includes sessions chat history, browser control (CDP), a per-task skill
+> library, a trace log, switchable orb designs, the Tau UI, and a four-store **learning memory**
+> (facts / sessions / skills / lessons — 🧠 Memory panel, `design.md` §12). **2026-07-05:** a memory +
+> task-reliability hardening pass (Tiers 1–4), a UI/UX overhaul (`design.md` §10), **configurable
+> voice / accent / effects** (`design.md` §7), and an opt-in **Hermes-Agent brain over ACP** prototype
+> (`design.md` §13, branch `hermes-prototype`). Next: land Hermes / the Gmail email skill (`roadmap.md`).
 
 ## Quick start
 

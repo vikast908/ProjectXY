@@ -80,6 +80,25 @@ SAMPLE_RATE = 16000
 VAD_SILENCE_MS = 600          # end-of-utterance silence to endpoint (preroll guards onsets)
 VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset, so word starts aren't clipped
 
+# --- TTS voice / accent / speed / effect (design §7) ---
+# Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English).
+TTS_VOICE = os.environ.get("PROJECTXY_TTS_VOICE", "af_heart")
+TTS_SPEED = float(os.environ.get("PROJECTXY_TTS_SPEED", "1.0"))     # 0.5–2.0, Kokoro-native
+TTS_EFFECT = os.environ.get("PROJECTXY_TTS_EFFECT", "none")        # see core.audio.effects.CATALOG
+# Curated, offline-verified Kokoro voices across US & UK accents (id, label).
+VOICE_CATALOG = [
+    ("af_heart", "Heart — US female"), ("af_bella", "Bella — US female"),
+    ("af_nicole", "Nicole — US female · soft"), ("af_aoede", "Aoede — US female"),
+    ("af_kore", "Kore — US female"), ("af_sarah", "Sarah — US female"),
+    ("am_michael", "Michael — US male"), ("am_adam", "Adam — US male"),
+    ("am_echo", "Echo — US male"), ("am_onyx", "Onyx — US male · deep"),
+    ("am_fenrir", "Fenrir — US male"),
+    ("bf_emma", "Emma — UK female"), ("bf_isabella", "Isabella — UK female"),
+    ("bf_alice", "Alice — UK female"),
+    ("bm_george", "George — UK male"), ("bm_lewis", "Lewis — UK male"),
+    ("bm_daniel", "Daniel — UK male"), ("bm_fable", "Fable — UK male"),
+]
+
 # --- memory (design §12: facts / episodic / skills / lessons) ---
 MEMORY_ENABLED = os.environ.get("PROJECTXY_MEMORY", "1") == "1"
 MEMORY_WRITE_APPROVAL = os.environ.get("PROJECTXY_MEMORY_APPROVAL", "0") == "1"  # gate auto-writes
@@ -101,6 +120,10 @@ HERMES_ACP_CWD = os.environ.get("PROJECTXY_HERMES_CWD", str(Path.home()))
 # Safety: deny Hermes's tool-permission requests by default (no unattended action from a
 # misheard command). Flip to 1 to auto-approve while watching (design §9 confirm is the real fix).
 HERMES_AUTO_APPROVE = os.environ.get("PROJECTXY_HERMES_AUTO_APPROVE", "0") == "1"
+# Per-turn ACP session/prompt cap (seconds). A complex multi-step task (record + edit a
+# video, etc.) needs far more than a quick chat turn; 180s guillotined real work mid-flight.
+# On timeout HermesBrain hard-resets the ACP session so the next turn starts clean.
+HERMES_TURN_TIMEOUT = int(os.environ.get("PROJECTXY_HERMES_TURN_TIMEOUT", "600"))
 # MCP servers handed to Hermes at session/new. When PROJECTXY_HERMES_ACTUATORS=1, expose
 # ProjectXY's Windows actuators (core.mcp_actuators) so the Hermes brain can call our
 # actions (capture_screen / press_media_key / etc.) alongside its own — the "keep our

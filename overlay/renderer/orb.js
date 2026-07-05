@@ -20,26 +20,32 @@ float noise(vec2 p){ vec2 i=floor(p), f=fract(p);
   vec2 u=f*f*(3.0-2.0*f); return mix(mix(a,b,u.x), mix(c,d,u.x), u.y); }
 float fbm(vec2 p){ float v=0.0,a=0.5; for(int i=0;i<5;i++){ v+=a*noise(p); p*=2.0; a*=0.5; } return v; }
 vec2 uvpos(){ return (gl_FragCoord.xy*2.0 - iResolution)/min(iResolution.x,iResolution.y); }
+float dith(){ return (hash(gl_FragCoord.xy*0.7)-0.5)*0.012; }   // anti-banding on soft gradients
 `;
 
 // --- designs (each defines main()) ---------------------------------------
 const SHADERS = {
-  // organic turbulent nebula
+  // organic turbulent nebula — two-tone depth + dithered glow
   plasma: HEAD + `
   void main(){
     vec2 uv=uvpos(); float r=length(uv);
-    float t=iTime*(0.3+0.7*uIntensity); float ang=atan(uv.y,uv.x);
-    vec2 q=vec2(ang*1.5+t*0.6, r*3.0-t*0.8);
+    float t=iTime*(0.3+0.7*uIntensity);
+    // Cartesian swirl (NOT raw atan) — the angle jumps ±π on the left, and feeding
+    // that into fbm drew a hard seam ray. Rotating uv keeps the motion, seamlessly.
+    float ca=cos(t*0.3), sa=sin(t*0.3);
+    vec2 ruv=mat2(ca,-sa,sa,ca)*uv;
+    vec2 q=ruv*2.6 + vec2(0.0,-t*0.8);
     float n=fbm(q+fbm(q*1.7));
+    float n2=fbm(ruv*1.8 - t*0.15);
     float body=smoothstep(0.98,0.30,r);
     float rim=smoothstep(0.72,0.98,r)*smoothstep(1.02,0.82,r);
-    float glow=exp(-3.2*r); vec3 base=hue2rgb(uHue);
-    vec3 col=base*(0.30+0.95*n)*body;
+    float glow=exp(-3.2*r); vec3 base=hue2rgb(uHue); vec3 tone=hue2rgb(uHue+35.0);
+    vec3 col=mix(base,tone,n2)*(0.30+0.95*n)*body;
     col+=base*rim*(1.1+1.6*uIntensity);
     col+=base*glow*(0.12+0.45*uIntensity)*(1.0-body);
-    col+=base*uIntensity*0.5*smoothstep(0.55,0.0,r);
+    col+=tone*uIntensity*0.5*smoothstep(0.55,0.0,r);
     float alpha=clamp(body+glow*0.30,0.0,1.0);
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
   // liquid-glass: smooth flowing gradient bands with a glossy highlight
@@ -53,12 +59,14 @@ const SHADERS = {
     vec3 base=hue2rgb(uHue), c2=hue2rgb(uHue+45.0);
     float body=smoothstep(0.99,0.55,r);
     float spec=pow(max(0.0,1.0-length(uv-vec2(-0.33,0.34))),6.0);
-    vec3 col=mix(base,c2,bands)*(0.45+0.7*bands)*body + vec3(1.0)*spec*0.55*body;
+    float spec2=pow(max(0.0,1.0-length(uv-vec2(0.28,-0.30))),8.0);      // second glint
+    vec3 col=mix(base,c2,bands)*(0.45+0.7*bands)*body
+             + vec3(1.0)*(spec*0.55+spec2*0.25)*body;
     float rim=smoothstep(0.75,0.98,r)*smoothstep(1.02,0.85,r);
     col+=base*rim*(0.8+1.2*uIntensity);
     float glow=exp(-3.0*r); col+=base*glow*(0.10+0.30*uIntensity)*(1.0-body);
     float alpha=clamp(body+glow*0.25,0.0,1.0);
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
   // minimal luminous ring with a rotating bright arc, hollow center
@@ -66,15 +74,17 @@ const SHADERS = {
   void main(){
     vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
     float t=iTime*(0.5+1.6*uIntensity);
-    float radius=0.60, thick=0.05+0.05*uIntensity;
+    float radius=0.60+0.02*sin(iTime*1.3), thick=0.045+0.05*uIntensity;
     float ring=smoothstep(thick,0.0,abs(r-radius));
+    float ring2=smoothstep(thick*0.55,0.0,abs(r-radius*0.70));           // inner counter-ring
     float arc=pow(0.5+0.5*cos(a - t*1.5),3.0);
     float arc2=pow(0.5+0.5*cos(a + t*2.3 + 1.5),2.0);
-    vec3 base=hue2rgb(uHue);
+    vec3 base=hue2rgb(uHue); vec3 tone=hue2rgb(uHue+40.0);
     vec3 col=base*ring*(0.35+1.5*arc + 0.7*arc2*uIntensity);
+    col+=tone*ring2*0.5*(0.4+arc2);
     float core=exp(-16.0*r)*(0.25+0.6*uIntensity); col+=base*core;
-    float alpha=clamp(ring + core + exp(-3.0*r)*0.12, 0.0, 1.0);
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)),alpha);
+    float alpha=clamp(ring + ring2*0.5 + core + exp(-3.0*r)*0.12, 0.0, 1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
   // clean glass bubble with fake-3D shading + specular, gently breathing
@@ -83,7 +93,7 @@ const SHADERS = {
     vec2 uv=uvpos();
     float breathe=0.02*sin(iTime*(1.1+2.0*uIntensity));
     float r=length(uv)/(0.80+breathe+0.05*uIntensity);
-    vec3 base=hue2rgb(uHue);
+    vec3 base=hue2rgb(uHue+6.0*sin(iTime*0.7));    // slow living shimmer
     float body=smoothstep(1.0,0.0,r);
     float z=sqrt(max(0.0,1.0-r*r)); vec3 n=normalize(vec3(uv,z));
     float diff=clamp(dot(n, normalize(vec3(-0.5,0.6,0.7))),0.0,1.0);
@@ -93,14 +103,15 @@ const SHADERS = {
     col+=base*rim*(1.0+1.5*uIntensity);
     float glow=exp(-3.2*r)*(0.10+0.4*uIntensity); col+=base*glow*(1.0-body);
     float alpha=clamp(body+glow*0.30,0.0,1.0);
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.9)),alpha);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.9))+dith(),alpha);
   }`,
 
-  // orbiting particle sphere (golden-angle points on a rotating globe)
+  // orbiting particle sphere (golden-angle points on a rotating globe) + twinkle
   constellation: HEAD + `
   void main(){
     vec2 uv=uvpos(); float r=length(uv);
-    vec3 base=hue2rgb(uHue); float t=iTime*(0.3+1.1*uIntensity);
+    vec3 base=hue2rgb(uHue); vec3 tone=hue2rgb(uHue+45.0);
+    float t=iTime*(0.3+1.1*uIntensity);
     vec3 col=vec3(0.0); float alpha=0.0;
     for(int i=0;i<30;i++){
       float fi=float(i);
@@ -110,12 +121,91 @@ const SHADERS = {
       float ca=cos(t*0.4), sa=sin(t*0.4);
       pos.yz=mat2(ca,sa,-sa,ca)*pos.yz;
       float depth=0.5+0.5*pos.z;
+      float tw=0.75+0.25*sin(iTime*(2.0+4.0*hash(vec2(fi,1.7)))+fi);   // twinkle
       float d=length(uv - pos.xy*0.60);
-      float g=exp(-pow(d/(0.045+0.03*depth),2.0))*(0.4+0.9*depth);
-      col+=base*g*(0.6+0.8*uIntensity); alpha+=g;
+      float g=exp(-pow(d/(0.045+0.03*depth),2.0))*(0.4+0.9*depth)*tw;
+      col+=mix(base,tone,depth)*g*(0.6+0.8*uIntensity); alpha+=g;
     }
     float glow=exp(-3.5*r)*(0.12+0.4*uIntensity); col+=base*glow; alpha+=glow*0.5;
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85)), clamp(alpha,0.0,1.0));
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(), clamp(alpha,0.0,1.0));
+  }`,
+
+  // spiral galaxy — two log-spiral dust arms swirling into a bright core
+  vortex: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.25+0.75*uIntensity);
+    float arm=a*2.0 - 6.0*log(r+0.35) + t*2.0;   // a*2.0 → 4π jump at the seam = sin-periodic, safe
+    float sw=pow(0.5+0.5*sin(arm),2.0);
+    // dust noise must be seamless: Cartesian coords, not raw angle (atan seam = left ray)
+    float dust=fbm(uv*3.0 + vec2(t*0.4, -t*0.25));
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+50.0);
+    float body=smoothstep(0.98,0.25,r);
+    vec3 col=mix(base,tone,dust)*sw*(0.5+0.9*dust)*body*(0.7+0.8*uIntensity);
+    float core=exp(-10.0*r)*(0.8+1.2*uIntensity); col+=mix(base,vec3(1.0),0.4)*core;
+    float glow=exp(-3.0*r); col+=base*glow*(0.10+0.35*uIntensity)*(1.0-body);
+    float alpha=clamp(body*max(sw*0.9,0.25)+core+glow*0.25,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
+  }`,
+
+  // sonar ripples — standing rings + an emitting wavefront (great for listening)
+  ripple: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.6+1.8*uIntensity);
+    float w=sin(r*22.0 - t*3.0);
+    float rings=pow(0.5+0.5*w,3.0)*exp(-2.2*r);
+    float pulseR=fract(t*0.35);
+    float front=smoothstep(0.06,0.0,abs(r-pulseR))*smoothstep(1.0,0.6,pulseR);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+30.0);
+    float body=smoothstep(1.0,0.2,r);
+    vec3 col=(base*rings*(0.7+1.1*uIntensity) + tone*front*1.4)*body;
+    float core=exp(-9.0*r)*(0.5+0.8*uIntensity); col+=base*core;
+    float alpha=clamp((rings+front)*body + core, 0.0, 1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
+  }`,
+
+  // living flame — fbm-advected fire rising through the orb, white-hot core
+  flame: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv);
+    float t=iTime*(0.8+1.4*uIntensity);
+    float n=fbm(vec2(uv.x*2.4, uv.y*2.6 - t*2.0));
+    float n2=fbm(vec2(uv.x*5.0+7.0, uv.y*5.0 - t*3.4));
+    vec2 c=vec2(uv.x*(1.25+0.3*n2), uv.y*0.85+0.22 - 0.25*n);
+    float f=clamp(1.0-length(c),0.0,1.0); f=pow(f,1.6)*(0.55+0.75*n);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+35.0);
+    vec3 col=mix(base*0.9, vec3(1.0,0.97,0.9), pow(f,2.2))*f*(1.1+1.1*uIntensity);
+    col+=tone*f*f*0.5;
+    float body=smoothstep(1.0,0.35,r);
+    col*=body;
+    float glow=exp(-3.0*r)*0.2*(0.5+uIntensity); col+=base*glow;
+    float alpha=clamp(f*body*1.4+glow,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.9))+dith(),alpha);
+  }`,
+
+  // faceted crystal — polar shards catching rotating light flashes
+  crystal: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.3+0.9*uIntensity);
+    float seg=8.0;
+    // wrap the angular cell index (mod seg) — otherwise the ±π seam splits one facet
+    // into two different hash cells = a straight brightness line on the left
+    float ci=mod(floor(a/6.2832*seg+0.5)+seg, seg);
+    vec2 cell=vec2(ci, floor(r*5.0));
+    float h=hash(cell);
+    float flash=pow(0.5+0.5*sin(t*2.0+h*6.28),3.0);
+    float ea=abs(fract(a/6.2832*seg+0.5)-0.5); float er=abs(fract(r*5.0)-0.5);
+    float edge=smoothstep(0.5,0.42,max(ea,er));
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+55.0);
+    float body=smoothstep(0.95,0.3,r);
+    vec3 col=mix(base,tone,h)*(0.25+0.5*h+0.9*flash*(0.4+0.8*uIntensity))*edge*body;
+    float rim=smoothstep(0.72,0.95,r)*smoothstep(1.0,0.85,r);
+    col+=base*rim*(0.9+1.3*uIntensity);
+    float core=exp(-8.0*r)*(0.3+0.5*uIntensity); col+=vec3(1.0)*core*0.6+base*core*0.4;
+    float alpha=clamp(body*edge+rim+core,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 };
 

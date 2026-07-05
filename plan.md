@@ -24,8 +24,8 @@ This is the execution roadmap. It assumes `prd.md` and `design.md` have been rea
 - `openai` — OpenRouter client (OpenAI-compatible; base_url `https://openrouter.ai/api/v1`)
 - `faster-whisper` — local STT
 - `kokoro` (+ `soundfile`/`sounddevice`) — local TTS
-- `webrtcvad` or `silero-vad` — voice activity detection / endpointing
-- `pvporcupine` — wake word (Phase 3; "Jarvis" is a built-in keyword)
+- ~~`webrtcvad` / `silero-vad`~~ — as-built uses a calibrated **energy VAD** in `mic.py` (silero remains a roadmap option)
+- `openwakeword` — wake word (Phase 3; local pretrained `hey_jarvis`, no API key — NOT Porcupine)
 - `uiautomation` (and/or `pywinauto`) — Windows accessibility tree
 - `rapidocr-onnxruntime` — OCR
 - `mss` + `Pillow` — screenshots
@@ -45,18 +45,23 @@ frameless, `setIgnoreMouseEvents(true,{forward:true})`; tray + `globalShortcut`.
 ProjectXY/
   prd.md  design.md  plan.md  README.md
   requirements.txt
-  .env.example              # OPENROUTER_API_KEY, PORCUPINE_KEY (phase 3), ...
+  .env.example              # OPENROUTER_API_KEY + optional PROJECTXY_* overrides
   core/                     # Python service
-    main.py                 # entry: state machine + WebSocket server
-    config.py
-    audio/      { wakeword.py, stt.py, tts.py, vad.py }
-    brain/      { client.py, loop.py, tools.py, prompts.py }
-    perception/ { screen.py, uia.py, ocr.py }
-    actions/    { desktop.py, permissions.py }
-    memory/     { store.py }
+    main.py                 # entry: state machine + WebSocket server + turn orchestration
+    config.py  trace.py  state.py
+    mcp_actuators.py        # MCP stdio server exposing our Windows actuators (Hermes mode)
+    audio/      { mic.py, stt.py, tts.py, effects.py, wakeword.py }        # vad.py removed
+    brain/      { client.py, loop.py, tools.py, prompts.py, skills.py, vision.py, hermes_acp.py }
+    perception/ { capture.py, screen.py, uia.py, ocr.py }
+    actions/    { desktop.py, browser.py, clipboard.py, permissions.py }
+    memory/     { store.py, mind.py }
   overlay/                  # Electron app (two windows: orb + control panel)
     package.json  main.js  preload.js  orb.html  app.html
     renderer/   { orb.js, orb.css, app.js, app.css }
+  skills/                   # *.md how-tos (hot-reload) + agent-written auto-*.md
+  scripts/                  # run.ps1 · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
+                            # install_autostart.ps1 (run at logon) · test_e2e.py (headless e2e)
+                            # inject.py (send a typed message to the running core)
 ```
 
 ## 3. Latency budgets (targets, see `design.md` §3)
@@ -73,7 +78,14 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 > web-research, vscode, clipboard), and a machine-readable **trace log** (`data/trace.jsonl`, read via
 > `scripts/showtrace.py`). See `design.md` §0 for as-built detail; `roadmap.md` for what's deferred.
 > Hardened 2026-07-05 by a max-effort code review (15 correctness/robustness fixes + dead-code
-> cleanup — see `design.md` §0 and `resume.md`). Remaining work is Phase 3.
+> cleanup — see `design.md` §0 and `resume.md`).
+>
+> **Update 2026-07-05:** the memory system shipped, then got a **Tiers 1–4 memory+reliability pass**
+> (learn-from-failures/corrections, fact consolidation, keyword recall, action-time lessons,
+> dreaming/profile; loop guards: repeat-block, stuck-bail, enforced verify, recitation, honest
+> MAX_ROUNDS; `scripts/passk.py`); a **UI/UX overhaul** (design §10 standard); **configurable
+> voice/accent/speed/effects** (design §7 + `core/audio/effects.py`); and an opt-in **Hermes-Agent
+> brain over ACP** prototype (design §13, branch `hermes-prototype`). See Phase 3 below.
 
 ### Phase 0 — Skeleton & validation
 - **P0.1 OpenRouter smoke-test** — script that calls `deepseek/deepseek-v4-flash` and verifies:
@@ -100,19 +112,33 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 - **P2.4 End-to-end task** — a scripted multi-step automation under supervision. *Accept:* completes; kill aborts mid-task.
 
 ### Phase 3 — Learning, polish & UX
-- **P3.1** Wake word ("Jarvis", Porcupine) → always-listening mode. **P3.2** True barge-in with
-  acoustic echo cancellation (open mic during TTS).
+- **P3.1** Wake word ("hey Jarvis", **openWakeWord** — local, keyless; `core/audio/wakeword.py` is
+  written but not yet wired into `main.py`). **P3.2** True barge-in with acoustic echo cancellation
+  (open mic during TTS).
 - **P3.3 Memory system** ✅ *(shipped 2026-07-05 — `design.md` §12 + §0)* — four stores (facts /
   sessions / skills / **lessons**) so the agent learns from its own tasks and doesn't repeat
   mistakes. **M1** foundation (tables + FTS5 + `remember`/`recall` + session summaries) ✅ → **M2**
   learning loop (facts + lessons) ✅ → **M3** procedural skills (agent writes `skills/auto-*.md`) ✅ →
   **M4** consolidation + Memory panel ✅. Live-verified end-to-end. Optional embeddings remain future.
-- **P3.4 Speech cleanup** ✅ *(shipped — FR-13)* — every spoken sentence is sanitized (no markdown
-  symbols read aloud) and long answers are spoken only up to `SPEECH_MAX_CHARS` (~20 s), then
-  "the rest is on your screen"; the panel keeps the full text.
+- **P3.4 Speech cleanup** ✅ *(shipped — FR-13, corrected)* — every spoken sentence is sanitized at the
+  single choke point `tts.speak()` (no markdown read aloud); answers are kept concise by the **prompt**
+  (voice-first 1–3 sentence summary), **not** truncated with "the rest is on your screen" (that early
+  cap was removed — it's a voice assistant; the user may have no panel open).
 - **P3.5 Copy transcript** ✅ *(shipped — FR-12)* — hover copy chip on every chat bubble.
-- **P3.6** Latency tuning + prompt-cache optimization. **P3.7** Launch-on-login (Task Scheduler).
-  *Run from source — no installer for a personal tool.*
+- **P3.6** Latency tuning + prompt-cache optimization *(partly shipped: TTS sentence pipelining —
+  sentence N+1 synthesizes while N plays; per-turn lessons snapshot)*.
+- **P3.7 Launch-on-login** ✅ *(shipped — `scripts/install_autostart.ps1`, Windows Task Scheduler;
+  remove with `Unregister-ScheduledTask -TaskName "ProjectXY"`). Run from source — no installer.*
+- **P3.8 Configurable voice** ✅ *(shipped 2026-07-05 — FR-19)* — selectable Kokoro voice & accent
+  (US/UK, m/f), speed, and local numpy audio effects (`core/audio/effects.py`: deep/chipmunk/echo/
+  reverb/robot/telephone + drama/horror/radio/whisper). Panel pickers, persisted, live preview. (design §7)
+- **P3.9 Memory + task-reliability hardening** ✅ *(shipped 2026-07-05 — Tiers 1–4)* — learning loop
+  fires every turn (incl. failures/corrections); fact consolidation + keyword recall + action-time
+  lessons + dreaming/profile; loop guards (repeat-block, stuck-bail, enforced post-condition verify,
+  recitation, honest MAX_ROUNDS); `scripts/passk.py` consistency harness. (design §0, §12)
+- **P3.10 Hermes-Agent brain (optional)** ⏳ *(prototype 2026-07-05 — FR-20, branch `hermes-prototype`)*
+  — route turns to a local Hermes Agent over ACP; our Windows actuators exposed via MCP; approvals via
+  the §9 confirm; voice/effects still apply. Latency, actuators, and approvals de-risked. (design §13)
 
 ## 5. Risks & mitigations
 - **Model capability (vision/tools) unconfirmed** → P0.1 gates the build; design degrades to UIA/OCR text if vision is absent.

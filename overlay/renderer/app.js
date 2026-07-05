@@ -142,13 +142,21 @@ function renderSessions() {
   for (const s of list) {
     const d = document.createElement('div');
     d.className = 'sess' + (s.id === shown ? ' active' : '');
+    d.tabIndex = 0;                                     // keyboard-operable (design §10.6)
+    d.setAttribute('role', 'button');
+    if (s.summary) d.title = s.summary;                 // dreaming summary as hover detail
     const t = document.createElement('div'); t.className = 'sess-title'; t.textContent = s.title; d.appendChild(t);
     const mt = document.createElement('div'); mt.className = 'sess-meta';
     mt.textContent = `${fmtTime(s.last_ts)} · ${s.count} msg`; d.appendChild(mt);
-    const del = document.createElement('button'); del.className = 'sess-del'; del.textContent = '✕'; del.title = 'Delete';
+    const del = document.createElement('button'); del.className = 'sess-del'; del.textContent = '✕';
+    del.title = 'Delete'; del.setAttribute('aria-label', 'Delete conversation');
     del.onclick = (ev) => { ev.stopPropagation(); if (confirm('Delete this conversation permanently?')) send({ type: 'delete_session', id: s.id }); };
     d.appendChild(del);
     d.onclick = () => openSession(s.id);
+    d.onkeydown = (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openSession(s.id); }
+      else if (ev.key === 'Delete') { ev.preventDefault(); del.onclick(ev); }
+    };
     box.appendChild(d);
   }
 }
@@ -176,6 +184,7 @@ function fillMem(el, items, render, onDelete, empty) {
 }
 function renderMemory(m) {
   $('memtoggle').checked = !!m.on;
+  if (document.activeElement !== $('memprofile')) $('memprofile').value = m.profile || '';
   const c = m.counts || {};
   $('memcounts').textContent = `${c.facts || 0} facts · ${c.lessons || 0} lessons · ${c.sessions || 0} sessions`;
   fillMem($('memfacts'), m.facts, (f) => `[${f.kind}] ${f.text}`,
@@ -210,11 +219,22 @@ function fillConfig(m) {
   $('shadow').checked = !!m.shadow;
   $('actions').checked = !!m.actions;
   $('hermes').checked = !!m.hermes;
+  // voice / speed / effect pickers (populate option lists once from the catalogs)
+  if (m.voices && $('ttsvoice').options.length === 0)
+    $('ttsvoice').innerHTML = m.voices.map((v) => `<option value="${v[0]}">${v[1]}</option>`).join('');
+  if (m.voice) $('ttsvoice').value = m.voice;
+  if (m.effects && $('ttseffect').options.length === 0)
+    $('ttseffect').innerHTML = m.effects.map((e) => `<option value="${e[0]}">${e[1]}</option>`).join('');
+  if (m.effect) $('ttseffect').value = m.effect;
+  if (m.speed != null) $('ttsspeed').value = String(m.speed);
   refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
   const items = [['mic', m.mic], ['stt', m.stt], ['voice', m.tts], ['brain', m.brain], ['vision', m.vision_helper]];
-  $('caps').innerHTML = items.map(([k, v]) => `<span class="cap ${v ? 'on' : 'off'}">${k}</span>`).join('');
+  if (m.hermes !== undefined) items.push(['hermes', m.hermes]);   // ACP session alive?
+  // glyph + color (never color alone — design §10.6)
+  $('caps').innerHTML = items.map(([k, v]) =>
+    `<span class="cap ${v ? 'on' : 'off'}">${v ? '✓' : '○'} ${k}</span>`).join('');
 }
 
 // ---- confirm ----
@@ -223,7 +243,16 @@ function onConfirm(m) {
   $('confirm').classList.toggle('danger', !!m.danger);
   $('confirm').classList.remove('hidden');
   window.overlay.showApp();
+  $('confirm-deny').focus();                 // safe default focused (design §10.6)
 }
+// Minimal focus trap for the confirm modal: Tab cycles Deny⇄Allow, Escape = deny.
+$('confirm').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { ev.preventDefault(); answerConfirm(false); }
+  else if (ev.key === 'Tab') {
+    ev.preventDefault();
+    (document.activeElement === $('confirm-deny') ? $('confirm-allow') : $('confirm-deny')).focus();
+  }
+});
 function answerConfirm(allow) {
   if (confirmId == null) return;
   send({ type: 'confirm_response', id: confirmId, allow });
@@ -231,6 +260,16 @@ function answerConfirm(allow) {
 }
 
 // ---- controls ----
+// Typed input — same turn path as voice (core WS "text"; barge-in guarded there).
+function sendTyped() {
+  const v = $('typebox').value.trim();
+  if (!v) return;
+  send({ type: 'text', text: v });
+  $('typebox').value = '';
+}
+$('sendbtn').onclick = sendTyped;
+$('typebox').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); sendTyped(); } };
+
 $('listen').onclick = () => send({ type: 'listen_toggle' });   // Start/Stop listening (reflects state)
 $('interrupt').onclick = () => send({ type: 'kill' });          // stop current speech/turn
 $('clear').onclick = () => send({ type: 'clear_history' });     // "New chat" — starts a fresh session
@@ -247,6 +286,7 @@ function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Sh
 window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
 $('membtn').onclick = () => { const m = $('memory'); m.classList.toggle('hidden'); if (!m.classList.contains('hidden')) send({ type: 'get_memory' }); };
 $('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
+$('memprofilesave').onclick = () => send({ type: 'set_profile', value: $('memprofile').value.trim() });
 $('search').oninput = () => renderSessions();
 $('resume').onclick = () => { if (viewing !== null) send({ type: 'resume_session', id: viewing }); };
 $('closeview').onclick = () => send({ type: 'get_history' });
@@ -263,6 +303,9 @@ $('actions').onchange = () => {
   send({ type: 'set_actions', on: $('actions').checked });
 };
 $('hermes').onchange = () => send({ type: 'set_hermes', on: $('hermes').checked });
+$('ttsvoice').onchange = () => send({ type: 'set_voice', value: $('ttsvoice').value });
+$('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('ttsspeed').value) });
+$('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');
 document.querySelectorAll('[data-set]').forEach((b) => {

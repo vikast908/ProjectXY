@@ -156,8 +156,9 @@ A max-effort review fixed 15 correctness/robustness findings + a cleanup cluster
   panel, keeps the tray + global hotkeys (voice still works via Ctrl+Alt+J); **Show overlay** to bring
   it back. **Turn off** — sends a `shutdown` WS message (core exits: stops mic/tts, closes the CDP
   browser connection, `os._exit`) then quits Electron.
-- **Orb designs + show/hide.** The orb (`orb.js`) now has 5 switchable WebGL styles — **plasma,
-  aurora, halo, pulse, constellation** — all driven by the same state (hue/intensity/speaking). Pick
+- **Orb designs + show/hide.** The orb (`orb.js`) has switchable WebGL styles — **plasma,
+  aurora, halo, pulse, constellation** (later grown to 9 — see the 2026-07-05 review-fixes update) —
+  all driven by the same state (hue/intensity/speaking). Pick
   one from the panel (gear → Orb); the choice persists (`data/ui_prefs.json`) and the core broadcasts
   it (`set_orb` → `orb` message, sent on connect). The panel gear also has a **Show/Hide orb** toggle
   (kept in sync via `orb-visible` IPC) — the in-app way to bring the orb back after "run in background".
@@ -221,6 +222,95 @@ live `pass^k` harness (chat pass^5 = 1.0; recall of a stored fact 3/3):
 Deferred (roadmap): hybrid sqlite-vec recall (only if traces show paraphrase misses — lexical stays a
 co-equal channel), true deterministic replay-*bypass* (risky on a live desktop; replay-as-plan ships
 now), per-item memory write-approval.
+
+### Update — 2026-07-05 (configurable voice: voices, accents, effects — see §7)
+
+TTS was one hardcoded voice (`af_heart`); now voice / accent / speed / effect are user-selectable —
+local, no deps, no keys.
+- **`core/audio/effects.py`** — pure-numpy DSP: duration-preserving pitch-shift, echo, reverb, ring-mod
+  (robot), FFT band-pass (telephone), tremolo, distortion; composed into presets `drama`/`horror`/
+  `radio`/`whisper`. `apply(name, audio)` runs post-synthesis; 11 effects in `CATALOG`.
+- **`config.py`**: `TTS_VOICE` (Kokoro id — 1st char = accent/lang: a=US, b=UK), `TTS_SPEED`
+  (Kokoro-native), `TTS_EFFECT`, `VOICE_CATALOG` (18 offline-verified US/UK voices, male & female).
+- **`tts.py`**: caches a `KPipeline` **per accent** (`_kpipelines`); synth uses the selected voice +
+  speed; the effect is applied before playback; falls back to `af_heart` on a bad voice.
+- **UI/wiring**: panel Voice / Speed / Voice-effect pickers → WS `set_voice`/`set_speed`/`set_effect`;
+  persisted in `ui_prefs` (`tts_voice`/`tts_speed`/`tts_effect`); a **live spoken preview** on change.
+  Applies in BOTH local and Hermes mode (both stream through `tts.speak()`).
+
+### Update — 2026-07-05 (Hermes integration — prototype, branch `hermes-prototype`; see §13)
+
+Reviewed NousResearch **Hermes Agent** (installed at `%LOCALAPPDATA%\hermes`) as an alternative brain and
+found it supersedes most of our stack (same `deepseek-v4-flash`; richer memory; ~220 skills; background
+desktop control via cua-driver). Built an **opt-in** integration where ProjectXY is a thin voice/overlay
+client of Hermes — fully reversible; the local Brain is untouched.
+- **`core/brain/hermes_acp.py`** (`HermesBrain`): drives a persistent `hermes acp` subprocess over ACP
+  (newline-framed JSON-RPC: `initialize` → `session/new` → `session/prompt`, streaming
+  `agent_message_chunk`). Same `run_turn(text)->str` surface as the local `Brain`; streams through the
+  same `on_assistant_delta` → Kokoro/overlay path (voice/effects still apply). Warmed at boot; barge-in
+  → `session/cancel`; `_active_brain()` selects it.
+- **`core/mcp_actuators.py`**: an MCP stdio server exposing our Windows actuators (capture_screen /
+  press_media_key / press_keys / type_text / click_element) so Hermes's single brain calls OURS
+  alongside its own — the "keep our extras, no dueling brains" seam. Gated by `PROJECTXY_HERMES_ACTUATORS`;
+  Hermes calls them as `mcp_projectxy_*`.
+- **Toggle** `hermes_mode` (`ui_prefs.hermes` / WS `set_hermes` / panel "Use Hermes brain" / env
+  `PROJECTXY_HERMES`). **Approvals** route Hermes `session/request_permission` → our visual+spoken
+  confirm (§9). Config: `HERMES_ACP_CMD`, `HERMES_ACP_CWD`, `HERMES_AUTO_APPROVE`, `HERMES_MCP_SERVERS`.
+- **De-risked & validated:** ~1.2s steady per-turn over a persistent ACP session (100% prompt cache);
+  actuator MCP called live; approvals fired on a file-edit; memory/skills migration trivial (Hermes
+  already richer). Native Hermes install updated to latest.
+- **Deferred:** decide single-source-of-truth memory; optional cua-driver install (our MCP covers it);
+  `api_server` transport; PR the branch.
+
+### Update — 2026-07-05 (full-code review fixes + orb pack)
+
+A start-to-end review (performance / UI-UX / doc-drift / redundancy) produced these fixes, all tested:
+- **TTS is pipelined** (the §7 "play while the next generates" claim is now TRUE): `tts.py` split into a
+  synth producer + playback consumer (`_audio_q`, `_play_loop`); sentence N+1 synthesizes while N plays;
+  gen-safe stop purges both queues; `busy()` covers synth+queues+playback (no mic-gate flicker).
+- **Hermes-mode turns persist**: `_start_turn` now writes the exchange to the session store + local
+  history in Hermes mode (the panel sidebar/resume was empty after restart).
+- **Learning-loop cost fix**: `reflect` no longer fires an LLM call on trivial turns ("Okay.") — short
+  turns only reflect on a failure or a correction cue; lessons are snapshotted **once per turn** instead
+  of re-read on every tool call.
+- **Panel**: a **typed-input composer** (Enter to send — same turn path & barge-in rules as voice);
+  **hermes** capability pill (live ACP session status); cap pills gained ✓/○ glyphs (not color-alone);
+  session rows are keyboard-operable (Enter/Space open, Delete deletes) with the dreaming **summary as
+  tooltip**; confirm modal has a focus trap (Tab cycles, Esc = deny); no more dark flash on open
+  (window bg matches the Tau theme); hint lists Ctrl+Alt+P.
+- **Memory panel shows the synthesized profile** — editable (Save → `mem_kv`, WS `set_profile`), plus
+  **voice pause** (FR-5): "pause listening" / "go to sleep" etc. pause locally without an LLM call.
+- **Orb pack**: 4 new WebGL designs — **vortex, ripple, flame, crystal** (9 total) — and the 5 originals
+  improved (two-tone palettes, twinkle, breathing halo, anti-banding dither). Fixed the **atan-seam
+  ray** (a straight line left of center) in plasma/vortex/crystal by using seamless Cartesian noise /
+  periodic cell indices — verified by per-design GPU probes (compile + pixel-discontinuity sampling).
+- Doc corrections: wake word is **openWakeWord** not Porcupine (module exists, unwired); §11 rewritten
+  to the as-built schema; launch-on-login (`scripts/install_autostart.ps1`) documented as shipped;
+  `.env.example` covers the new PROJECTXY_* vars.
+
+### Update — 2026-07-05 (Hermes hardening: turn budget + wedge self-heal + actuation test)
+
+Live desktop-actuation testing of Hermes mode drove these fixes (all in `core/brain/hermes_acp.py`):
+- **Per-turn budget raised & configurable** — `config.HERMES_TURN_TIMEOUT` (default **600s**, was a
+  hard-coded 180s). A complex multi-step task (record + edit a video) is one `session/prompt` and 180s
+  guillotined it mid-work. `main._start_turn`'s Hermes `wait_for` is `HERMES_TURN_TIMEOUT + 30` so
+  `run_turn`'s own timeout+reset fires first.
+- **Session self-heal (`_hard_reset()`)** — a `session/cancel` does **not** reliably unwind a turn deep
+  in tool calls (it stays `running`, so every later prompt queues forever — the "stuck queue" class).
+  `run_turn` now **respawns the ACP subprocess** on a prompt timeout/error, and on a wedge (still queued
+  after cancel) it cancels → hard-resets → retries once on the fresh session. The `_reader` cleanup is
+  guarded so a dying old reader can't null the new session's id. Supersedes the earlier cancel-only path.
+- **Actuator MCP validated in Hermes mode** — with `PROJECTXY_HERMES_ACTUATORS=1`, Hermes fluidly mixed
+  **our** actuators (`mcp_projectxy_capture_screen` / `press_keys` / `type_text`) with its own terminal +
+  browser-vision tools. Simple desktop tasks succeeded: screenshot-and-describe (read the real screen),
+  and open-Calculator (multi-step, self-verified). Steady-state chat ~1.7s/turn; **no NoneType crash**
+  with actuators on (the earlier crash was a transient Hermes hiccup our old code amplified, now healed).
+- **Known ceiling (deferred, §13):** a *complex* GUI task — record via NVIDIA ShadowPlay / Recordly then
+  edit+export — did **not** reliably complete. The budget model wanders in vision/click GUI navigation
+  (dozens of screenshots without reaching the goal), and ShadowPlay's manual capture must be enabled for
+  its Alt+F9 to fire. Mitigations for later: prefer **deterministic hotkeys** (e.g. Game Bar `Win+Alt+R`,
+  top of the actuator hierarchy) over hunting GUI buttons, a higher-tier model for the edit step, or a
+  CLI/ffmpeg edit path. GUI video-editing is the least-reliable actuation as the docs already warn.
 
 ---
 
@@ -346,9 +436,20 @@ never `type_text` (pyautogui types into the focused OS window and can hit the wr
   the segment). STT latency is a fixed cost *after* the user stops talking, not word-streaming.
 - **TTS:** Kokoro (local). Stream model tokens → split into **sentences** → synthesize each →
   play while the next generates (overlap for low perceived latency).
+- **Configurable voice (as-built, §0 2026-07-05):** `TTS_VOICE` selects the Kokoro voice (its 1st char
+  is the accent/language — `a`=US, `b`=UK; `VOICE_CATALOG` = 18 US/UK voices), `TTS_SPEED` is
+  Kokoro-native, and `TTS_EFFECT` runs a local numpy effect (`core/audio/effects.py`:
+  deep/chipmunk/echo/reverb/robot/telephone + drama/horror/radio/whisper) on the audio before playback.
+  `tts.py` caches one `KPipeline` per accent. All choke through `tts.speak()`, so it applies to local
+  and Hermes replies alike, and stays after markdown sanitizing. Panel pickers persist in `ui_prefs`.
+- **STT-correction memory:** when the learning loop detects a mishear correction, the corrected term is
+  stored (`mem_kv` `stt_terms`) and appended to Whisper's `initial_prompt` (`stt.append_terms`), biasing
+  future decodes — loaded at boot and updated live.
 - **Barge-in (v1):** **gate the mic while TTS plays** (simple, avoids self-triggering). Real
   open-mic barge-in with acoustic echo cancellation is **Phase 3**.
-- **Wake word (Phase 3):** Porcupine — "Jarvis" is a built-in free keyword (no custom-keyword plan needed).
+- **Wake word (Phase 3):** **openWakeWord** (local, keyless, pretrained `hey_jarvis` —
+  `core/audio/wakeword.py`, written but **not yet wired** into `main.py`). (Originally planned as
+  Porcupine; openWakeWord won on no-API-key.)
 
 ## 8. State machine & lifecycle
 
@@ -573,14 +674,25 @@ The agent can click/type/run on the user's machine, so consent is a first-class 
   inside `--content-max`. ❌ new hues or full-color emoji · color-alone meaning · voice-only destructive
   confirms · truncating spoken answers · `width:100%` controls that wrap CTAs · skeletons/spinner theater.
 
-## 11. Data & storage
-Local **sqlite** (`data/projectxy.sqlite`, WAL): `sessions` (id, started_at, title) and `turns`
-(id, ts, session_id, role, text) for browsable chat history; `actions` for the action log; and
-(planned, §12) `mem_facts` / `mem_skills` / `mem_lessons` + a `turns_fts` FTS5 index for recall.
-User config/preferences and the denylist also live here. No cloud storage. Screenshots are
-transient (sent to the vision helper, not persisted by default).
+## 11. Data & storage (as-built)
+Local **sqlite** (`data/projectxy.sqlite`, WAL — all access through the shared `Store`'s `_lock`):
+- `sessions` (id, started_at, title, **summary**) + `turns` (id, ts, session_id, role, text) —
+  browsable chat history; `turns_fts` (FTS5) for episodic recall.
+- `actions` — the action log (tool, args, status, result).
+- `mem_facts` (kind, text, weight, **keywords**, **valid_to**, **superseded_by**) and `mem_lessons`
+  (context, mistake, correction, tool, hits, **keywords**) — the §12 memory stores.
+- `mem_kv` — small key/value store: the synthesized user **profile** (editable in the Memory panel)
+  and learned **stt_terms** (mishear corrections that bias Whisper).
+
+**Not** in sqlite: procedural skills are files (`skills/*.md`, incl. agent-written `auto-*.md`);
+UI preferences live in `data/ui_prefs.json` (orb, memory/hermes toggles, tts voice/speed/effect);
+the destructive-action denylist is code (`config.DESTRUCTIVE_MARKERS`). No cloud storage.
+Screenshots are transient (sent to the vision helper, not persisted).
 
 ## 12. Memory system (Hermes-inspired) — SHIPPED 2026-07-05 (see §0 for as-built)
+
+> **Naming note:** "Hermes-inspired" here = the memory-architecture inspiration; it is **not** the
+> **Hermes Agent** integration of §13 (NousResearch's framework). Two unrelated "Hermes".
 
 The agent should **learn from its own tasks** and **not repeat mistakes**. Four stores, all in the
 existing sqlite DB (FTS5 is built in; embeddings optional later). Full plan + rationale:
@@ -604,3 +716,62 @@ keep the user in control (matches the safety ethos, §9).
 summaries) ✅ → M2 learning loop (facts + lessons) ✅ → M3 procedural skills (agent writes
 `skills/auto-*.md`) ✅ → M4 consolidation (dedup + row caps) + Memory panel ✅. Optional embeddings for
 semantic recall remain a future refinement (recall is keyword/FTS-based today).
+
+**Beyond the original plan (as-built — see §0 updates 2026-07-05):** the loop now learns from failed /
+canceled / empty turns and cross-turn corrections; **consolidates** facts (ADD/UPDATE/supersede +
+`valid_to`/`superseded_by` columns) instead of append+dedup; **enriches** each item with `keywords` for
+paraphrase-robust recall (`search_turns` ranked); **injects lessons at action time**
+(`mind.lessons_for_action`); and runs a periodic **"dreaming"** pass (`_dream_loop`, `MEM_DREAM_MINUTES`)
+that summarizes idle sessions and synthesizes an editable user profile (`mem_kv`). Task-loop reliability
+guards (repeat-action block, `FAIL_BUDGET` stuck-bail, enforced post-condition verify, recitation, honest
+`MAX_ROUNDS`) live in `brain/loop.py`. Consistency is measured by `scripts/passk.py` (pass^k harness).
+
+## 13. Hermes integration (optional brain — prototype, 2026-07-05)
+
+> Opt-in and fully reversible: the built-in local loop (§2–§9) is unchanged and remains the default.
+> Branch `hermes-prototype`. Rationale + de-risking in `roadmap.md`; operational gotchas in CLAUDE.md.
+> **NB:** "Hermes Agent" here is NousResearch's agent framework — **unrelated** to §12's
+> "Hermes-inspired" memory design (a different "Hermes").
+
+**Why.** NousResearch **Hermes Agent** (open-source, MIT; installed at `%LOCALAPPDATA%\hermes`) runs the
+same `deepseek-v4-flash` but with a more mature stack — curated memory + user profile, ~220 skills
+(agentskills.io standard), tool-loop guardrails, background computer-use (cua-driver), delegation, cron,
+MCP host. Rather than fork, ProjectXY becomes a thin **voice + ambient-overlay client** of Hermes:
+Hermes owns brain/memory/skills/actions; ProjectXY contributes the always-on voice loop, the orb, and
+its hardened Windows actuators.
+
+**Architecture.**
+```
+overlay ⇄ core (voice: STT/Kokoro + orb) ──ACP (stdio JSON-RPC)──▶ hermes acp (brain+memory+skills)
+                                          ◀── agent_message_chunk (streamed) ──
+core/mcp_actuators.py ◀── MCP tools (mcp_projectxy_*) ── Hermes  (our Windows actuators, opt-in)
+```
+- **Brain over ACP** (`core/brain/hermes_acp.py`): a persistent `hermes acp` subprocess; `HermesBrain`
+  exposes the same `async run_turn(text)->str` as the local `Brain`, so `main._start_turn` is unchanged.
+  It streams Hermes `session/update` `agent_message_chunk` deltas → `on_assistant_delta` → sentence-chunk
+  → Kokoro (**voice + effects still apply**) + overlay. `initialize` → `session/new` at boot (warm); each
+  turn is one `session/prompt` (cap `HERMES_TURN_TIMEOUT`, 600s); barge-in → `session/cancel`.
+  `available()` requires a live sessionId. **Self-heal:** on a prompt timeout/error or a wedged (still-
+  queued-after-cancel) turn, `_hard_reset()` respawns the ACP subprocess so the next turn starts clean —
+  `session/cancel` alone doesn't unwind a deep tool-calling turn (the "stuck queue" fix).
+- **Actuator MCP** (`core/mcp_actuators.py`): an MCP stdio server (capture_screen, press_media_key,
+  press_keys, type_text, click_element). Enabled by `PROJECTXY_HERMES_ACTUATORS=1`, handed to Hermes in
+  `session/new`'s `mcpServers` (`config.HERMES_MCP_SERVERS`), spawned with the repo on `sys.path`.
+- **Approvals (§9 reused):** Hermes `session/request_permission` → `HermesBrain._handle_permission` →
+  `app.request_confirm` (visual + spoken). Safe actions auto-run; edits / dangerous commands prompt.
+  `PROJECTXY_HERMES_AUTO_APPROVE=1` bypasses (hands-off testing).
+- **Toggle / config:** `hermes_mode` (`ui_prefs.hermes`, WS `set_hermes`, panel checkbox, env
+  `PROJECTXY_HERMES`); `_active_brain()` routes. `HERMES_ACP_CMD` (default native venv `hermes.exe`),
+  `HERMES_ACP_CWD` (default home). In Hermes mode ProjectXY's own memory/skills learning loop is skipped
+  (Hermes is the source of truth).
+- **De-risked (measured):** persistent-session latency ~1.2–1.7s/turn (100% prompt cache) — on par with
+  the local loop; actuator MCP invoked live in Hermes mode (`mcp_projectxy_capture_screen` / `press_keys`
+  / `type_text`) driving real desktop tasks (screenshot-describe, open-app); approval dialog fired on a
+  file edit; memory/skills migration trivial (Hermes already richer). Native Hermes updated to latest.
+  Session self-heal + 600s turn budget added after live testing (see §0 2026-07-05 hardening entry).
+- **Known ceiling:** *complex* GUI tasks (record + edit a video via ShadowPlay/Recordly) don't reliably
+  complete — a budget model wanders in vision/click GUI navigation; prefer deterministic hotkeys / a
+  higher-tier model / a CLI edit path. GUI video-editing is the least-reliable actuation (bottom of the
+  hierarchy).
+- **Deferred:** single-source-of-truth memory decision; optional `cua-driver` install for Hermes-native
+  desktop control (our MCP covers gaps); `api_server` transport; landing the branch.

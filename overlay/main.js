@@ -37,7 +37,7 @@ function createOrb() {
 function createApp() {
   appWin = new BrowserWindow({
     width: 860, height: 640, show: false, title: 'ProjectXY — Jarvis',
-    backgroundColor: '#0f1116', autoHideMenuBar: true,
+    backgroundColor: '#FFFFFF', autoHideMenuBar: true,   // match the Tau light theme (no dark flash)
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   appWin.loadFile('app.html');
