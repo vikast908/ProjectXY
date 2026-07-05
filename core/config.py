@@ -97,8 +97,9 @@ SAMPLE_RATE = 16000
 # --- audio: voice activity + endpointing (design §7) ---
 VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset so word starts aren't clipped
 VAD_SILENCE_MS = int(os.environ.get("PROJECTXY_VAD_SILENCE_MS", "800"))  # end-of-turn silence (was 600 — too eager)
-VAD_USE_SILERO = os.environ.get("PROJECTXY_VAD_SILERO", "1") != "0"      # neural VAD (bundled), else energy
+VAD_USE_SILERO = os.environ.get("PROJECTXY_VAD_SILERO", "1") != "0"      # neural VAD (bundled) ADDS to energy
 VAD_SPEECH_PROB = float(os.environ.get("PROJECTXY_VAD_PROB", "0.5"))     # Silero speech probability threshold
+VAD_MIN_SPEECH_MS = int(os.environ.get("PROJECTXY_VAD_MIN_SPEECH_MS", "250"))  # shorter = catch "hi"; guards clicks
 # Semantic endpointing: if the transcript trails off on a continuation word ("… and", "… to"),
 # the speaker likely isn't done — wait this long for them to resume, then MERGE, before finalizing.
 VAD_CONTINUE_MS = int(os.environ.get("PROJECTXY_VAD_CONTINUE_MS", "1500"))

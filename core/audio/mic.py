@@ -82,7 +82,7 @@ def _make_vad():
 class ContinuousListener:
     def __init__(self, on_utterance, is_paused, is_speaking=None, on_barge=None,
                  samplerate: int = config.SAMPLE_RATE, silence_ms: int = config.VAD_SILENCE_MS,
-                 min_speech_ms: int = 300, max_utter_ms: int = 15000,
+                 min_speech_ms: int = config.VAD_MIN_SPEECH_MS, max_utter_ms: int = 15000,
                  preroll_ms: int = config.VAD_PREROLL_MS):
         self.on_utterance = on_utterance
         self.is_paused = is_paused                       # HARD pause (user asked to stop listening)
@@ -173,14 +173,16 @@ class ContinuousListener:
                         f"speaking={self.is_speaking()} paused={self.is_paused()}")
                     sec_peak, sec_n = 0.0, 0
 
-                # speech decision: neural prob if available, else energy
-                if vad is not None:
+                # speech decision: energy OR neural. Silero (run stateless per 512-frame) can
+                # UNDER-detect and clip a short word below min_speech, so energy is the floor that
+                # guarantees clear speech is captured; Silero only ADDS detections for quiet speech.
+                loud = rms >= threshold
+                is_speech = loud
+                if vad is not None and not loud:
                     try:
                         is_speech = vad.prob(frame) >= config.VAD_SPEECH_PROB
                     except Exception:
-                        is_speech = rms >= threshold
-                else:
-                    is_speech = rms >= threshold
+                        is_speech = False
 
                 # HARD pause → drop everything, don't hear the room
                 if self.is_paused():
