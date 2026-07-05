@@ -56,6 +56,10 @@ CHROME_PROFILE_DIR = os.environ.get("PROJECTXY_CHROME_PROFILE", str(DATA_DIR / "
 UIA_MAX_ELEMENTS = 80        # cap element list to bound tokens/latency (design §5)
 RICH_UIA_ELEMENTS = 10       # >= this many UIA elements => skip screenshot+vision (fast path)
 LOCATE_MAX_WIDTH = 1366      # downscale for the on-demand screenshot (OCR + vision + click coords)
+# OCR compute device — user-selectable in Settings. "auto" uses the GPU when the installed
+# onnxruntime exposes a GPU provider (onnxruntime-gpu / onnxruntime-directml), else CPU.
+# "gpu"/"cpu" force it (gpu silently falls back to cpu if no GPU provider is present).
+OCR_DEVICE = os.environ.get("PROJECTXY_OCR_DEVICE", "auto").lower()   # auto | gpu | cpu
 
 # --- safety (design §9) ---
 # Substring/regex-ish markers that force a confirmation even in autonomous mode.

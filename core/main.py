@@ -50,6 +50,7 @@ class App:
         self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
+        if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
         try:
             if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
         except (TypeError, ValueError):
@@ -189,7 +190,8 @@ class App:
             (config.DATA_DIR / "ui_prefs.json").write_text(
                 json.dumps({"orb": self.orb_design, "memory": self.memory_on,
                             "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
-                            "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT}))
+                            "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
+                            "ocr_device": config.OCR_DEVICE}))
         except Exception:
             pass
 
@@ -216,14 +218,28 @@ class App:
         finally:
             await self.emit(self._caps_msg())
 
+    async def _rebuild_ocr_bg(self):
+        """Rebuild the OCR engine for a new device off the event loop, then refresh config so
+        the panel shows the effective device. Harmless if OCR isn't installed."""
+        from core.perception import ocr
+        try:
+            await asyncio.to_thread(ocr._get_engine)
+        except Exception as e:
+            config.dlog(f"[ocr] engine rebuild failed: {e}")
+        await self.emit_config()
+
     def _config_msg(self) -> dict:
         from core.audio import effects
+        from core.perception import ocr
         return {"type": "config", "model": config.MODEL,
                 "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
                 "shadow": self.shadow_mode, "actions": self.enable_actions,
                 "hermes": self.hermes_mode,
                 "voice": config.TTS_VOICE, "speed": config.TTS_SPEED, "effect": config.TTS_EFFECT,
-                "voices": config.VOICE_CATALOG, "effects": effects.CATALOG}
+                "voices": config.VOICE_CATALOG, "effects": effects.CATALOG,
+                "ocr_device": config.OCR_DEVICE,          # user preference (auto/gpu/cpu)
+                "ocr_gpu": ocr.gpu_available(),           # is a GPU onnxruntime provider present?
+                "ocr_effective": ocr.resolve_device(config.OCR_DEVICE)}   # what OCR actually runs on
 
     def _preview_voice(self) -> None:
         """Speak a short line in the newly-chosen voice/speed/effect (skip mid-turn)."""
@@ -375,6 +391,12 @@ class App:
         elif t == "set_effect":
             config.TTS_EFFECT = m.get("value", "none") or "none"
             self._save_ui(); await self.emit_config(); self._preview_voice()
+        elif t == "set_ocr_device":              # GPU / CPU / auto for screen-text OCR
+            from core.perception import ocr
+            ocr.set_device(m.get("value", "auto"))
+            self._save_ui()
+            self._spawn(self._rebuild_ocr_bg())  # rebuild the engine off-loop (RapidOCR init ~1-2s)
+            await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())
         elif t == "get_config":

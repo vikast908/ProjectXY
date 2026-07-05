@@ -227,6 +227,13 @@ function fillConfig(m) {
     $('ttseffect').innerHTML = m.effects.map((e) => `<option value="${e[0]}">${e[1]}</option>`).join('');
   if (m.effect) $('ttseffect').value = m.effect;
   if (m.speed != null) $('ttsspeed').value = String(m.speed);
+  // OCR compute device (GPU/CPU) + honest availability hint
+  if (m.ocr_device) $('ocrdevice').value = m.ocr_device;
+  if (m.ocr_effective !== undefined) {
+    $('ocrhint').textContent = m.ocr_gpu
+      ? `— running on ${String(m.ocr_effective).toUpperCase()}`
+      : '— GPU unavailable, using CPU (install onnxruntime-gpu)';
+  }
   refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
@@ -306,6 +313,7 @@ $('hermes').onchange = () => send({ type: 'set_hermes', on: $('hermes').checked 
 $('ttsvoice').onchange = () => send({ type: 'set_voice', value: $('ttsvoice').value });
 $('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('ttsspeed').value) });
 $('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
+$('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevice').value });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');
 document.querySelectorAll('[data-set]').forEach((b) => {

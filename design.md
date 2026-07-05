@@ -336,6 +336,15 @@ with double-checked cache lookup; graceful fallback if numpy/GDI/mss are unavail
 path cost is unchanged apart from the ~26ms signature. Currently on the Hermes MCP path; the local loop's
 `capture_screen` can adopt the same cache later.
 
+**User-selectable OCR device (the miss-path lever).** OCR is the biggest cost on a cache *miss*.
+`config.OCR_DEVICE` (**auto/gpu/cpu**, Settings → “Screen OCR”, persisted in `ui_prefs`, WS `set_ocr_device`)
+picks the compute device; `core/perception/ocr.py` rebuilds the RapidOCR engine on change (off the event
+loop). GPU engages only when the installed `onnxruntime` exposes a GPU execution provider
+(`onnxruntime-gpu` = CUDA, or `onnxruntime-directml` = any GPU on Windows) — `ocr.gpu_available()` reports
+the truth, and the panel shows the effective device + an install hint when GPU is requested but absent (the
+default CPU-only `onnxruntime` build has none). "gpu"/"auto" fall back to CPU safely. Applies to both the
+local loop and the Hermes MCP capture path (shared `ocr.py`).
+
 ---
 
 ## 1. Architecture

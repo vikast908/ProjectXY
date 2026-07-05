@@ -136,6 +136,10 @@ Instead of the built-in loop, ProjectXY can be a thin **voice/overlay client of 
   map. **Never stale** (signature re-checked live). After an actuator fires, a background thread settle-
   waits then prefetches the next perception, so the model's verify-capture overlaps its thinking. Miss
   path is unchanged bar the signature. Tune `PERCH_EPS`/`PERCH_TTL`; see design §0 SPC entry.
+- **OCR device is user-selectable** (the cache-*miss* lever): Settings → Screen OCR / `config.OCR_DEVICE`
+  (`auto`/`gpu`/`cpu`, WS `set_ocr_device`, persisted). `core/perception/ocr.py` rebuilds the RapidOCR
+  engine on change; GPU only engages when `onnxruntime` has a GPU provider (onnxruntime-gpu/directml) —
+  `ocr.gpu_available()` reports the truth and the panel shows an install hint. Shared by both brains.
 - **Approvals:** Hermes `session/request_permission` is routed to ProjectXY's visual+spoken confirm
   (§9) — safe actions auto-run, edits/dangerous commands prompt. `PROJECTXY_HERMES_AUTO_APPROVE=1` bypasses.
 - **Self-heal (wedge/stuck-queue fix):** `session/cancel` does NOT reliably unwind a turn deep in tool
