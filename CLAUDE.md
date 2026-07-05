@@ -64,11 +64,13 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
   (NVIDIA Parakeet TDT — best on Indian accent) | `whisper` (large-v3-turbo); TTS `chatterbox`
   (most natural + voice cloning via `TTS_CLONE_REF`) | `kokoro`. **Chatterbox & Parakeet run in
   ISOLATED venvs as stdio subprocess workers** (`core/audio/worker.py` + `*_client.py` ↔
-  `scripts/*_worker.py`) because their deps (numpy 1.26/torch 2.6; NeMo) would wreck the core env.
+  `scripts/*_worker.py`) — Chatterbox's deps (numpy 1.26/torch 2.6) would wreck the core env, and
+  Parakeet runs via **onnx-asr** (NOT NeMo — NeMo hard-crashes on Windows, exit 5), isolated too.
   Venvs live outside OneDrive (`%LOCALAPPDATA%\ProjectXY\venvs`), built by `scripts/setup_*.ps1`.
   `available()`=False until installed → STT falls back parakeet→whisper, TTS chatterbox→kokoro (never
-  breaks). NEVER `pip install chatterbox-tts`/NeMo into `.venv312` — it downgrades numpy/torch and
-  breaks Kokoro + the VAD.
+  breaks). NEVER `pip install chatterbox-tts` into `.venv312` — it downgrades numpy/torch and breaks
+  Kokoro + the VAD. Chatterbox's perth watermarker ships as None on this env → the worker patches a
+  no-op (else load crashes). Parakeet = onnx-asr (`onnx-asr[cpu]` + `huggingface_hub`); ~0.8s/utterance.
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
   char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
   once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:

@@ -15,7 +15,7 @@ $py = "$venv\Scripts\python.exe"
 & $py -m pip install --upgrade pip
 # onnx-asr runs Parakeet TDT via ONNX/onnxruntime — no NeMo, no torch (NeMo crashes on Windows).
 Write-Output "Installing onnx-asr (Parakeet via ONNX)..."
-& $py -m pip install "onnx-asr[cpu]"
+& $py -m pip install "onnx-asr[cpu]" huggingface_hub   # [cpu] omits huggingface_hub (needed to fetch the model)
 
 Write-Output "Verifying (downloads the ONNX model on first run)..."
 & $py -c "import onnx_asr; m=onnx_asr.load_model('nemo-parakeet-tdt-0.6b-v2'); print('parakeet OK')"

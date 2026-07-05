@@ -384,9 +384,10 @@ Speech is now **engine-pluggable**, so the best model for each job can be swappe
   `whisper` (faster-whisper, now **large-v3-turbo** on GPU). `config.STT_ENGINE`; default **parakeet**.
 - **TTS:** `chatterbox` (Resemble Chatterbox — most natural, **voice cloning** via a ~10s reference wav)
   **|** `kokoro` (fast default). `config.TTS_ENGINE` + `TTS_CLONE_REF`; default **chatterbox**.
-- **Isolation (the key design point):** Chatterbox pins `numpy 1.26 / torch 2.6 / transformers 5.2` and
-  Parakeet needs NeMo + torch-CUDA — both would **break the core env** (numpy 2.x, torch 2.12, Kokoro,
-  the numpy VAD/effects). So each runs in its **own venv as a stdio subprocess worker**: `core/audio/
+- **Isolation (the key design point):** Chatterbox pins `numpy 1.26 / torch 2.6 / transformers 5.2` — it
+  would **break the core env** (numpy 2.x, torch 2.12, Kokoro, the numpy VAD/effects). Parakeet runs via
+  **`onnx-asr`** (ONNX/onnxruntime — **not** NeMo, which hard-crashes on Windows) and is isolated too to
+  keep the core's onnxruntime/deps clean. So each runs in its **own venv as a stdio subprocess worker**: `core/audio/
   worker.py` (generic client) + `chatterbox_client.py`/`parakeet_client.py` (core side) drive
   `scripts/chatterbox_worker.py`/`parakeet_worker.py` (inside the isolated venv). Venvs live **outside
   OneDrive** (`%LOCALAPPDATA%\ProjectXY\venvs\…`), built by `scripts/setup_{chatterbox,parakeet}.ps1`.
