@@ -42,7 +42,7 @@ function handle(m) {
     case 'orb': $('orbdesign').value = m.value || 'plasma'; break;
     case 'orb_color': {
       const auto = (m.value === 'auto' || m.value == null);
-      $('orbauto').checked = auto; $('orbcolor').disabled = auto;
+      $('orbcolorhint').textContent = auto ? '(auto — reactive)' : '(custom)';
       if (!auto) $('orbcolor').value = hueToHex(Number(m.value));
       break;
     }
@@ -273,11 +273,10 @@ function fillConfig(m) {
     const pk = m.stt_engine_effective === 'parakeet';
     toggleRow('sttdevicerow', !pk);
   }
-  // Orb color (auto = state-reactive, else a fixed hue)
+  // Orb color (auto = state-reactive default, else a fixed custom hue)
   if (m.orb_color !== undefined) {
     const auto = (m.orb_color === 'auto' || m.orb_color == null);
-    $('orbauto').checked = auto;
-    $('orbcolor').disabled = auto;
+    $('orbcolorhint').textContent = auto ? '(auto — reactive)' : '(custom)';
     if (!auto) $('orbcolor').value = hueToHex(Number(m.orb_color));
   }
   refreshDirty('model'); refreshDirty('vmodel');
@@ -351,13 +350,8 @@ $('bg').onclick = () => window.overlay.hideOverlay();                       // r
 $('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
 window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
 $('orbdesign').onchange = () => send({ type: 'set_orb', value: $('orbdesign').value });   // switch orb style
-function sendOrbColor() {
-  const auto = $('orbauto').checked;
-  $('orbcolor').disabled = auto;
-  send({ type: 'set_orb_color', value: auto ? 'auto' : hexToHue($('orbcolor').value) });
-}
-$('orbauto').onchange = sendOrbColor;
-$('orbcolor').oninput = () => { if ($('orbauto').checked) $('orbauto').checked = false; sendOrbColor(); };
+$('orbcolor').oninput = () => send({ type: 'set_orb_color', value: hexToHue($('orbcolor').value) });
+$('orbcolorreset').onclick = () => send({ type: 'set_orb_color', value: 'auto' });   // back to state-reactive default
 let orbShown = true;
 $('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
 function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Show orb'; }

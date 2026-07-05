@@ -75,18 +75,19 @@
               <option value="ripple">Ripple</option>
               <option value="flame">Flame</option>
               <option value="crystal">Crystal</option>
-              <option value="veil">Veil ✨</option>
+              <option value="hologram">Hologram ✨</option>
+              <option value="nova">Nova ✨</option>
+              <option value="hud">HUD ✨</option>
               <option value="molten">Molten ✨</option>
-              <option value="neuron">Neuron ✨</option>
-              <option value="iris">Iris ✨</option>
-              <option value="orbital">Orbital ✨</option>
+              <option value="singularity">Singularity ✨</option>
             </select>
             <button id="orbtoggle" class="mini">Hide orb</button>
           </div></div>
-        <div class="setrow"><label>Orb color</label>
+        <div class="setrow"><label>Orb color <span class="muted" id="orbcolorhint"></span></label>
           <div class="inline">
-            <label class="chk" style="margin:0"><input type="checkbox" id="orbauto" checked /><span>Auto (reactive)</span></label>
-            <input type="color" id="orbcolor" value="#33ccff" title="pick an orb color" />
+            <input type="color" id="orbcolor" value="#33ccff" title="pick your orb color"
+                   style="width:46px;height:28px;padding:2px;border:1px solid var(--line,#ccc);border-radius:6px;cursor:pointer;flex:none" />
+            <button id="orbcolorreset" class="mini">Reset to default</button>
           </div></div>
         <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
           <select id="ttsengine">

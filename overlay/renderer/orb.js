@@ -208,29 +208,7 @@ const SHADERS = {
     gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
-  // aurora veil — flowing vertical curtains of light (northern-lights), seamless (Cartesian)
-  veil: HEAD + `
-  void main(){
-    vec2 uv=uvpos(); float r=length(uv);
-    float t=iTime*(0.2+0.6*uIntensity);
-    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+55.0);
-    float v=0.0;
-    for(int i=0;i<4;i++){ float fi=float(i);
-      float x0=sin(t*(0.5+0.2*fi)+fi*2.0)*0.55;
-      float width=0.13+0.05*sin(t+fi);
-      float band=exp(-pow((uv.x-x0)/width,2.0));
-      float shimmer=0.55+0.45*sin(uv.y*6.0 - t*3.0 + fi*1.7 + fbm(uv*3.0+t)*2.0);
-      v+=band*shimmer*(0.5+0.5*fi/3.0);
-    }
-    float vgrad=smoothstep(-1.05,0.5,uv.y);
-    float body=smoothstep(1.0,0.2,r);
-    vec3 col=mix(base,tone,uv.y*0.5+0.5)*v*vgrad*body*(0.6+0.9*uIntensity);
-    float glow=exp(-3.0*r)*(0.10+0.35*uIntensity); col+=base*glow*(1.0-body);
-    float alpha=clamp(v*vgrad*body*0.9+glow,0.0,1.0);
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
-  }`,
-
-  // molten core — domain-warped churn with white-hot ridged veins
+  // molten core — domain-warped churn with white-hot ridged veins (soft edge, no ring)
   molten: HEAD + `
   void main(){
     vec2 uv=uvpos(); float r=length(uv);
@@ -239,82 +217,82 @@ const SHADERS = {
     float n=fbm(q*1.5);
     float veins=pow(1.0-abs(2.0*fbm(q*2.0+n)-1.0),3.0);
     vec3 base=hue2rgb(uHue), hot=mix(hue2rgb(uHue+30.0),vec3(1.0,0.95,0.85),0.6);
-    float body=smoothstep(0.98,0.25,r);
+    float body=smoothstep(1.0,0.15,r);
     vec3 col=mix(base*0.5, base, n)*body + hot*veins*(0.7+1.1*uIntensity)*body;
     float core=exp(-6.0*r)*(0.4+0.7*uIntensity); col+=hot*core*0.5;
-    float rim=smoothstep(0.70,0.98,r)*smoothstep(1.02,0.85,r); col+=base*rim*(0.8+1.2*uIntensity);
-    float alpha=clamp(body+core*0.4+rim,0.0,1.0);
+    float glow=exp(-3.2*r)*(0.12+0.35*uIntensity); col+=base*glow*(1.0-body);
+    float alpha=clamp(body*0.95+glow,0.0,1.0);
     gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
-  // neuron — pulsing node network with signals traveling the links (an AI "mind")
-  neuron: HEAD + `
-  vec2 nodePos(float fi, float t){
-    float ang=fi*2.399963 + t*(0.5+0.15*sin(fi));
-    float rad=0.28+0.30*fract(fi*0.37);
-    return vec2(cos(ang),sin(ang))*rad;
-  }
+  // hologram — rotating wireframe globe (lat/long grid) with a thin rim
+  hologram: HEAD + `
   void main(){
     vec2 uv=uvpos(); float r=length(uv);
-    float t=iTime*(0.25+0.7*uIntensity);
-    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+45.0);
-    vec3 c=vec3(0.0); float alpha=0.0;
-    for(int i=0;i<7;i++){ float fi=float(i);
-      vec2 a=nodePos(fi,t), b=nodePos(fi+2.0,t);
-      vec2 pa=uv-a, ba=b-a; float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-4),0.0,1.0);
-      float d=length(pa-ba*h);
-      float line=exp(-d*d/0.0004);
-      float pulse=exp(-pow(h-fract(t*0.5+fi*0.2),2.0)/0.01);
-      c+=tone*line*(0.12+0.9*pulse)*(0.5+0.8*uIntensity); alpha+=line*0.25;
-      float dn=length(uv-a); float g=exp(-dn*dn/0.0025);
-      c+=base*g*(0.7+0.5*sin(t*3.0+fi)); alpha+=g;
-    }
-    float core=exp(-11.0*r)*(0.4+0.6*uIntensity); c+=base*core; alpha+=core*0.4;
-    gl_FragColor=vec4(pow(max(c,0.0),vec3(0.85))+dith(), clamp(alpha,0.0,1.0));
+    float mask=smoothstep(1.0,0.94,r);
+    float t=iTime*(0.3+0.5*uIntensity);
+    float rr=min(r,1.0); float z=sqrt(max(0.0,1.0-rr*rr));
+    vec3 p=vec3(uv,z); float ca=cos(t),sa=sin(t); p.xz=mat2(ca,-sa,sa,ca)*p.xz;
+    float lat=asin(clamp(p.y,-1.0,1.0)); float lon=atan(p.x,p.z);
+    float latl=smoothstep(0.06,0.0, abs(fract(lat*3.8)-0.5));
+    float lonl=smoothstep(0.055,0.0, abs(fract(lon*1.2732)-0.5));
+    float lines=max(latl,lonl)*(0.35+0.65*z)*mask;
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+30.0);
+    float rim=smoothstep(0.90,0.99,r)*smoothstep(1.02,0.93,r);
+    vec3 col=mix(base,tone,0.3)*lines*(0.9+1.1*uIntensity) + base*rim*(0.9+1.2*uIntensity);
+    float glow=exp(-3.4*r)*(0.08+0.25*uIntensity); col+=base*glow*(1.0-mask);
+    float alpha=clamp(lines + rim + glow*0.35, 0.0, 1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
-  // iris — a living eye: radial fibers + a pupil that dilates (bright = focused/small)
-  iris: HEAD + `
+  // nova — radiant soft light-rays from a white-hot core (seamless via sin of angle)
+  nova: HEAD + `
   void main(){
     vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
-    float t=iTime*(0.15+0.4*uIntensity);
-    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+40.0);
-    float fibers=0.5+0.5*sin(a*40.0 + sin(a*7.0+t)*2.0 + r*6.0);   // sin(a*N) = seamless
-    float fib2=0.5+0.5*sin(a*80.0 - t*0.5);
-    float pat=(0.4+0.6*fibers)*(0.6+0.4*fib2);
-    float pupilR=0.20+0.14*(1.0-uIntensity)+0.02*sin(t*2.0);
-    float pupil=smoothstep(pupilR,pupilR+0.03,r);
-    float outer=smoothstep(0.86,0.80,r);
-    float ring=smoothstep(0.05,0.0,abs(r-0.83));
-    float body=pupil*outer;
-    vec3 col=mix(base*0.5,tone,pat)*body*(0.5+0.9*uIntensity);
-    col+=base*ring*(0.8+1.0*uIntensity);
-    float cl=pow(max(0.0,1.0-length(uv-vec2(-0.22,0.24))),8.0); col+=vec3(1.0)*cl*0.6*pupil;
-    float glow=exp(-3.2*r)*(0.08+0.3*uIntensity); col+=base*glow*(1.0-outer);
-    float alpha=clamp(body*0.95+ring+glow+cl*0.5,0.0,1.0);
+    float t=iTime*(0.3+0.6*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+30.0);
+    float rays=0.5+0.5*sin(a*16.0 + sin(a*3.0+t)*2.0); rays=pow(rays,3.0);
+    float halo=exp(-3.0*r);
+    float core=exp(-7.0*r)*(0.8+1.0*uIntensity);
+    vec3 col=mix(base,tone,rays)*halo*(0.4+0.9*rays)*(0.7+0.8*uIntensity);
+    col+=mix(tone,vec3(1.0),0.6)*core;
+    float alpha=clamp(halo*(0.35+0.6*rays)+core,0.0,1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.9))+dith(),alpha);
+  }`,
+
+  // hud — sci-fi interface: concentric rings + tick marks + a rotating radar sweep
+  hud: HEAD + `
+  void main(){
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.4+0.8*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+30.0);
+    float ring=smoothstep(0.025,0.0,abs(r-0.74));
+    float ring2=smoothstep(0.018,0.0,abs(r-0.52));
+    float ticks=smoothstep(0.5,0.95,sin(a*40.0))*smoothstep(0.05,0.0,abs(r-0.66));
+    float sweep=pow(0.5+0.5*cos(a - t*2.0),6.0)*smoothstep(0.78,0.30,r);
+    float core=exp(-10.0*r)*(0.4+0.6*uIntensity);
+    vec3 col=base*(ring+ring2*0.6+ticks)*(0.7+0.9*uIntensity);
+    col+=tone*sweep*(0.8+1.0*uIntensity);
+    col+=mix(base,vec3(1.0),0.5)*core;
+    float alpha=clamp(ring+ring2*0.6+ticks+sweep*0.9+core,0.0,1.0);
     gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 
-  // orbital — three tilted electron rings + electrons around a bright nucleus
-  orbital: HEAD + `
+  // singularity — dark event-horizon core, bright photon ring, swirling accretion disk
+  singularity: HEAD + `
   void main(){
-    vec2 uv=uvpos(); float r=length(uv);
-    float t=iTime*(0.4+1.2*uIntensity);
-    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+50.0);
-    vec3 col=vec3(0.0); float alpha=0.0;
-    for(int i=0;i<3;i++){ float fi=float(i);
-      float rot=fi*1.0472 + t*0.15; float ca=cos(rot), sa=sin(rot);
-      vec2 p=mat2(ca,-sa,sa,ca)*uv;
-      float e=length(vec2(p.x, p.y/0.32));
-      float ring=exp(-pow((e-0.62)/0.02,2.0));
-      col+=mix(base,tone,fi*0.5)*ring*(0.6+0.9*uIntensity); alpha+=ring*0.5;
-      float ea=t*(1.5+fi*0.5)+fi*2.0;
-      vec2 ep=mat2(ca,sa,-sa,ca)*vec2(cos(ea)*0.62, sin(ea)*0.62*0.32);
-      float d=length(uv-ep); float g=exp(-d*d/0.0016);
-      col+=vec3(1.0)*g*0.6+tone*g; alpha+=g;
-    }
-    float nuc=exp(-14.0*r)*(0.6+0.9*uIntensity); col+=mix(base,vec3(1.0),0.5)*nuc; alpha+=nuc*0.6;
-    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(), clamp(alpha,0.0,1.0));
+    vec2 uv=uvpos(); float r=length(uv); float a=atan(uv.y,uv.x);
+    float t=iTime*(0.4+0.8*uIntensity);
+    vec3 base=hue2rgb(uHue), tone=hue2rgb(uHue+40.0);
+    float bright=0.5+0.5*sin(a*3.0 - t*3.0 + r*5.0);
+    float tex=fbm(uv*4.0 + t*0.3);
+    float disk=smoothstep(0.20,0.32,r)*smoothstep(0.78,0.42,r)*(0.35+0.9*bright)*(0.55+0.7*tex);
+    float photon=smoothstep(0.035,0.0,abs(r-0.19));
+    vec3 col=mix(base,tone,bright)*disk*(0.8+0.9*uIntensity);
+    col+=mix(tone,vec3(1.0),0.6)*photon*(0.9+1.0*uIntensity);
+    float glow=exp(-2.6*r)*(0.07+0.2*uIntensity)*smoothstep(0.14,0.22,r); col+=base*glow;
+    float alpha=clamp(disk + photon + glow*0.4, 0.0, 1.0);
+    gl_FragColor=vec4(pow(max(col,0.0),vec3(0.85))+dith(),alpha);
   }`,
 };
 
