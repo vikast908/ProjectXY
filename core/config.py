@@ -115,8 +115,11 @@ BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
 # worker venv because its deps conflict with ours); "kokoro" = fast local default. Falls back to
 # kokoro if the Chatterbox worker isn't installed.
 TTS_ENGINE = os.environ.get("PROJECTXY_TTS_ENGINE", "chatterbox").lower()   # chatterbox | kokoro
-# Chatterbox voice cloning: path to a short (~7-20s) reference .wav to mimic. Empty = built-in voice.
+# Chatterbox voice cloning: path to a short (~7-20s) reference clip to mimic. Empty = built-in voice.
 TTS_CLONE_REF = os.environ.get("PROJECTXY_TTS_CLONE_REF", "")
+# Clean EVERY clone reference before cloning (dereverb + denoise + trim/normalize) so the cloned
+# voice isn't echoey/noisy — Chatterbox otherwise mimics the room. 0 = use the raw clip.
+TTS_CLONE_CLEAN = os.environ.get("PROJECTXY_TTS_CLONE_CLEAN", "1") != "0"
 
 # Isolated worker venvs for engines whose deps conflict with the core (Chatterbox pins numpy 1.26 /
 # torch 2.6; Parakeet needs NeMo + torch-CUDA). Each runs as a subprocess worker; the core stays clean.
