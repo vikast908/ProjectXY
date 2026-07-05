@@ -234,6 +234,14 @@ function fillConfig(m) {
       ? `— running on ${String(m.ocr_effective).toUpperCase()}`
       : '— GPU unavailable, using CPU (install onnxruntime-gpu)';
   }
+  // Speech-recognition device + barge-in
+  if (m.stt_device) $('sttdevice').value = m.stt_device;
+  if (m.stt_effective !== undefined) {
+    $('stthint').textContent = m.stt_gpu
+      ? `— running on ${String(m.stt_effective).toUpperCase()}`
+      : '— GPU unavailable, using CPU';
+  }
+  if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
   refreshDirty('model'); refreshDirty('vmodel');
 }
 function renderCaps(m) {
@@ -314,6 +322,8 @@ $('ttsvoice').onchange = () => send({ type: 'set_voice', value: $('ttsvoice').va
 $('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('ttsspeed').value) });
 $('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
 $('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevice').value });
+$('sttdevice').onchange = () => send({ type: 'set_stt_device', value: $('sttdevice').value });
+$('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
 $('model').oninput = () => refreshDirty('model');
 $('vmodel').oninput = () => refreshDirty('vmodel');
 document.querySelectorAll('[data-set]').forEach((b) => {

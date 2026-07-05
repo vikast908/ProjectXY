@@ -1,8 +1,17 @@
-"""Microphone capture for push-to-talk (Phase 1). Lazy deps: sounddevice, numpy.
+"""Microphone capture (design §7).
 
-Records raw float32 mono @ SAMPLE_RATE between start()/stop(). VAD/endpointing
-is only needed for wake-word/continuous mode (Phase 3); push-to-talk delimits
-the utterance for us.
+`Recorder` = simple start/stop buffer (push-to-talk / headless tests).
+`ContinuousListener` = open-mic: detect each utterance and fire `on_utterance(samples)`.
+
+Voice-activity detection prefers a **neural VAD** (Silero, bundled with faster-whisper, run via
+onnxruntime — no extra dep) and falls back to an energy threshold. Endpointing uses a generous
+end-silence so a natural mid-thought pause doesn't cut the speaker off (semantic endpointing —
+merging a trailing-off utterance with its continuation — lives in main.py, which has the transcript).
+
+Barge-in (config.BARGE_IN): while the assistant is speaking, keep listening in an ECHO-AWARE mode —
+require sustained speech above the measured echo floor to interrupt, so the mic doesn't trip on the
+assistant's own voice. `on_barge()` fires the instant a barge is detected (stop the reply); the
+utterance then completes and fires `on_utterance` as a fresh turn. Best with headphones.
 """
 from __future__ import annotations
 
@@ -20,15 +29,13 @@ def available() -> bool:
         return False
 
 
-# Noise-floor calibration is measured once and reused across every Start/Stop, so
-# repeat "Start listening" clicks begin capturing immediately (no ~0.45s recalibrate).
+# Noise-floor calibration is measured once and reused across every Start/Stop.
 _cached_floor: float | None = None
 
 
 def prewarm() -> None:
-    """Open+close a short input stream once at startup to initialize PortAudio's
-    host API. The first-ever stream open is the slow one (hundreds of ms on
-    Windows); paying it here means the first real Start listening is snappy."""
+    """Open+close a short input stream once at startup to initialize PortAudio's host API
+    (the first-ever stream open is the slow one on Windows)."""
     try:
         import sounddevice as sd
         with sd.InputStream(channels=1, samplerate=config.SAMPLE_RATE, dtype="float32",
@@ -37,6 +44,210 @@ def prewarm() -> None:
         config.dlog("[mic] prewarm ok")
     except Exception as e:
         config.dlog(f"[mic] prewarm skipped: {e}")
+
+
+class _SileroVAD:
+    """Thin wrapper over faster-whisper's bundled Silero VAD (onnxruntime). Per-frame speech
+    probability on 512-sample @16kHz chunks. Stateless per call (fine — the caller smooths with
+    speech/silence counters + a hangover)."""
+
+    def __init__(self):
+        from faster_whisper.vad import get_vad_model
+        self._model = get_vad_model()
+
+    def prob(self, frame) -> float:
+        import numpy as np
+        a = np.asarray(frame, dtype="float32").reshape(-1)
+        if a.shape[0] < 512:
+            a = np.pad(a, (0, 512 - a.shape[0]))
+        elif a.shape[0] > 512:
+            a = a[:512]
+        out = self._model(a, num_samples=512)
+        return float(np.asarray(out).reshape(-1)[-1])
+
+
+def _make_vad():
+    if not config.VAD_USE_SILERO:
+        return None
+    try:
+        v = _SileroVAD()
+        v.prob([0.0] * 512)          # probe once so a broken model fails now, not mid-utterance
+        config.dlog("[mic] Silero VAD active")
+        return v
+    except Exception as e:
+        config.dlog(f"[mic] Silero VAD unavailable ({e}); using energy VAD")
+        return None
+
+
+class ContinuousListener:
+    def __init__(self, on_utterance, is_paused, is_speaking=None, on_barge=None,
+                 samplerate: int = config.SAMPLE_RATE, silence_ms: int = config.VAD_SILENCE_MS,
+                 min_speech_ms: int = 300, max_utter_ms: int = 15000,
+                 preroll_ms: int = config.VAD_PREROLL_MS):
+        self.on_utterance = on_utterance
+        self.is_paused = is_paused                       # HARD pause (user asked to stop listening)
+        self.is_speaking = is_speaking or (lambda: False)  # assistant producing output (barge window)
+        self.on_barge = on_barge or (lambda: None)       # fired the instant a barge-in is detected
+        self.sr = samplerate
+        self.silence_ms = silence_ms
+        self.min_speech_ms = min_speech_ms
+        self.max_utter_ms = max_utter_ms
+        self.preroll_ms = preroll_ms
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._ok = False
+
+    def start(self) -> bool:
+        if not available():
+            return False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=3.0)
+        return self._ok
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        global _cached_floor
+        from collections import deque
+        import numpy as np
+        import sounddevice as sd
+
+        block = 512                                       # 32ms @16kHz — matches Silero's chunk
+        fm = int(round(1000 * block / self.sr))           # frame duration ms (~32)
+        preroll = deque(maxlen=max(1, int(self.preroll_ms / fm)))
+        vad = _make_vad()
+
+        def log(msg):
+            config.dlog(f"[mic] {msg}")
+
+        try:
+            stream = sd.InputStream(channels=1, samplerate=self.sr, dtype="float32", blocksize=block)
+            stream.start()
+        except Exception as e:
+            log(f"listener could not open: {e}")
+            print(f"[mic] continuous listener could not open: {e}")
+            self._ready.set()
+            return
+        self._ok = True
+        self._ready.set()
+
+        buf, capturing, silence, speech = [], False, 0, 0
+        echo_ema: float | None = None      # rolling estimate of the assistant's echo level
+        barge_ms = 0                        # sustained over-the-assistant speech accumulated
+        in_barge = False                    # currently capturing an utterance that barged in
+        sec_peak, sec_n, session_peak = 0.0, 0, 0.0
+        try:
+            if _cached_floor is None:
+                vals = []
+                for _ in range(15):
+                    if self._stop.is_set():
+                        break
+                    d, _o = stream.read(block)
+                    seg = d.reshape(-1)
+                    if seg.size:
+                        v = float(np.sqrt(np.mean(seg ** 2)))
+                        if np.isfinite(v):
+                            vals.append(v)
+                if vals:
+                    vals.sort(); _cached_floor = vals[len(vals) // 2]
+            floor = _cached_floor if _cached_floor is not None else 0.01
+            threshold = max(0.012, floor * 2.5)
+            log(f"floor={floor:.4f} thr={threshold:.4f} vad={'silero' if vad else 'energy'} "
+                f"silence_ms={self.silence_ms} barge={config.BARGE_IN}")
+
+            while not self._stop.is_set():
+                d, _o = stream.read(block)
+                frame = d.reshape(-1)
+                if frame.size == 0:
+                    continue
+                rms = float(np.sqrt(np.mean(frame ** 2)))
+                if not np.isfinite(rms):
+                    continue
+                session_peak = max(session_peak, rms)
+                sec_peak = max(sec_peak, rms); sec_n += 1
+                if sec_n >= 31:
+                    log(f"rms peak(1s)={sec_peak:.4f} thr={threshold:.4f} cap={capturing} "
+                        f"speaking={self.is_speaking()} paused={self.is_paused()}")
+                    sec_peak, sec_n = 0.0, 0
+
+                # speech decision: neural prob if available, else energy
+                if vad is not None:
+                    try:
+                        is_speech = vad.prob(frame) >= config.VAD_SPEECH_PROB
+                    except Exception:
+                        is_speech = rms >= threshold
+                else:
+                    is_speech = rms >= threshold
+
+                # HARD pause → drop everything, don't hear the room
+                if self.is_paused():
+                    buf, capturing, silence, speech = [], False, 0, 0
+                    preroll.clear(); echo_ema = None; barge_ms = 0; in_barge = False
+                    continue
+
+                assistant = self.is_speaking() and not in_barge
+                if assistant:
+                    if not (config.BARGE_IN and self.on_barge):
+                        # gated: don't capture while the assistant talks (no barge-in)
+                        buf, capturing, silence, speech = [], False, 0, 0
+                        preroll.clear(); echo_ema = None; barge_ms = 0
+                        continue
+                    # ECHO-AWARE barge detection: user must be clearly louder than the echo
+                    echo_ema = rms if echo_ema is None else 0.9 * echo_ema + 0.1 * rms
+                    thr = max(threshold, (echo_ema or 0.0) * config.BARGE_ECHO_FACTOR)
+                    barge_ms = barge_ms + fm if (is_speech and rms > thr) else max(0, barge_ms - fm)
+                    preroll.append(frame)
+                    if barge_ms >= config.BARGE_MIN_MS:
+                        log(f"BARGE-IN detected (barge_ms={barge_ms}, echo={echo_ema:.4f}, thr={thr:.4f})")
+                        try:
+                            self.on_barge()          # stop the assistant NOW
+                        except Exception as e:
+                            print(f"[mic] on_barge error: {e}")
+                        in_barge = True
+                        capturing = True; buf = list(preroll); speech = barge_ms; silence = 0
+                    continue
+
+                # NORMAL capture (assistant silent, or we've already barged in)
+                if is_speech:
+                    if not capturing:
+                        capturing = True; buf = list(preroll); speech = 0
+                    silence = 0; speech += fm; buf.append(frame)
+                elif capturing:
+                    silence += fm; buf.append(frame)
+                    if silence >= self.silence_ms:
+                        if speech >= self.min_speech_ms:
+                            log(f"UTTERANCE emitted speech_ms={speech} barge={in_barge}")
+                            self._emit(np.concatenate(buf))
+                        else:
+                            log(f"discarded short blip speech_ms={speech}")
+                        buf, capturing, silence, speech = [], False, 0, 0
+                        preroll.clear(); echo_ema = None; barge_ms = 0; in_barge = False
+                else:
+                    preroll.append(frame)
+
+                if speech >= self.max_utter_ms and buf:
+                    log(f"UTTERANCE emitted (max) speech_ms={speech}")
+                    self._emit(np.concatenate(buf))
+                    buf, capturing, silence, speech = [], False, 0, 0
+                    preroll.clear(); echo_ema = None; barge_ms = 0; in_barge = False
+        except Exception as e:
+            log(f"listener error: {e}")
+            print(f"[mic] continuous listener stopped: {e}")
+        finally:
+            try:
+                stream.stop(); stream.close()
+            except Exception:
+                pass
+            log(f"listener stopped (session peak rms={session_peak:.4f})")
+
+    def _emit(self, samples) -> None:
+        try:
+            self.on_utterance(samples)
+        except Exception as e:
+            print(f"[mic] utterance callback error: {e}")
 
 
 class Recorder:
@@ -75,143 +286,3 @@ class Recorder:
             return None
         import numpy as np
         return np.concatenate(self._frames, axis=0).reshape(-1)
-
-
-class ContinuousListener:
-    """Open-mic listening (design §7, Phase-3 style): keep the mic open and use
-    energy-based VAD to auto-detect each utterance, firing `on_utterance(samples)`
-    when the user pauses. `is_paused()` gates capture while the agent is speaking
-    or busy (so it doesn't hear its own voice). Runs in a background thread.
-    """
-
-    def __init__(self, on_utterance, is_paused, samplerate: int = config.SAMPLE_RATE,
-                 silence_ms: int = config.VAD_SILENCE_MS, min_speech_ms: int = 300,
-                 max_utter_ms: int = 15000, preroll_ms: int = config.VAD_PREROLL_MS):
-        self.on_utterance = on_utterance
-        self.is_paused = is_paused
-        self.sr = samplerate
-        self.silence_ms = silence_ms
-        self.min_speech_ms = min_speech_ms
-        self.max_utter_ms = max_utter_ms
-        self.preroll_ms = preroll_ms
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._ready = threading.Event()   # set once the stream opens (or fails)
-        self._ok = False                  # did the audio stream actually open?
-
-    def start(self) -> bool:
-        """Start the listener thread and return True only once the audio stream has
-        actually opened — so callers don't show 'listening' while the mic is dead.
-        Blocks briefly; call via asyncio.to_thread from the event loop."""
-        if not available():
-            return False
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=3.0)
-        return self._ok
-
-    def stop(self) -> None:
-        self._stop.set()
-
-    def _run(self) -> None:
-        global _cached_floor
-        from collections import deque
-        import numpy as np
-        import sounddevice as sd
-        block = int(self.sr * 0.03)          # 30ms frames
-        preroll = deque(maxlen=max(1, int(self.preroll_ms / 30)))   # audio before onset
-
-        def log(msg):
-            config.dlog(f"[mic] {msg}")
-
-        # ONE stream for the whole session — no separate calibration stream, no
-        # per-Start teardown/reopen. Opening the mic twice per Start (old code) was
-        # the bulk of the Start lag on Windows.
-        try:
-            stream = sd.InputStream(channels=1, samplerate=self.sr, dtype="float32", blocksize=block)
-            stream.start()
-        except Exception as e:
-            log(f"listener could not open: {e}")
-            print(f"[mic] continuous listener could not open: {e}")
-            self._ready.set()            # signal start(): open FAILED
-            return
-        self._ok = True
-        self._ready.set()                # signal start(): stream is live
-
-        buf, speaking, silence, speech = [], False, 0, 0
-        sec_peak, sec_n, session_peak = 0.0, 0, 0.0
-        try:
-            # Calibrate the noise floor ONCE (then cache it). Subsequent Starts reuse
-            # it and begin capturing on the first frame — Start feels instant.
-            if _cached_floor is None:
-                vals = []
-                for _ in range(15):          # ~0.45s, only the very first Start
-                    if self._stop.is_set():
-                        break
-                    d, _o = stream.read(block)
-                    seg = d.reshape(-1)
-                    if seg.size:
-                        v = float(np.sqrt(np.mean(seg ** 2)))
-                        if np.isfinite(v):
-                            vals.append(v)
-                if vals:
-                    vals.sort(); _cached_floor = vals[len(vals) // 2]
-            floor = _cached_floor if _cached_floor is not None else 0.01
-            threshold = max(0.012, floor * 2.5)   # above ambient, below normal speech
-            log(f"noise floor={floor:.4f} threshold={threshold:.4f} (cached={_cached_floor is not None})")
-
-            while not self._stop.is_set():
-                d, _o = stream.read(block)
-                frame = d.reshape(-1)
-                if frame.size == 0:
-                    continue
-                rms = float(np.sqrt(np.mean(frame ** 2)))
-                if not np.isfinite(rms):     # device glitch → don't poison state
-                    continue
-                session_peak = max(session_peak, rms)
-                sec_peak = max(sec_peak, rms); sec_n += 1
-                if sec_n >= 33:              # ~1s
-                    log(f"rms peak(1s)={sec_peak:.4f} thr={threshold:.4f} speaking={speaking} paused={self.is_paused()}")
-                    sec_peak, sec_n = 0.0, 0
-                if self.is_paused():
-                    buf, speaking, silence, speech = [], False, 0, 0
-                    preroll.clear()          # don't carry the agent's own voice into the next utterance
-                    continue
-                if rms >= threshold:
-                    if not speaking:         # onset: seed with pre-roll so the word start isn't clipped
-                        speaking = True; buf = list(preroll); speech = 0
-                    silence = 0; speech += 30; buf.append(frame)
-                elif speaking:
-                    silence += 30; buf.append(frame)
-                    if silence >= self.silence_ms:
-                        # End of segment. Emit if it was long enough to be speech;
-                        # otherwise ABANDON it (a click/cough blip) — never latch
-                        # speaking=True and buffer silence forever.
-                        if speech >= self.min_speech_ms:
-                            log(f"UTTERANCE emitted speech_ms={speech} (+{len(preroll)*30}ms preroll)")
-                            self._emit(np.concatenate(buf))
-                        else:
-                            log(f"discarded short blip speech_ms={speech}")
-                        buf, speaking, silence, speech = [], False, 0, 0
-                        preroll.clear()
-                else:
-                    preroll.append(frame)    # rolling context while idle
-                if speech >= self.max_utter_ms and buf:
-                    log(f"UTTERANCE emitted (max) speech_ms={speech}")
-                    self._emit(np.concatenate(buf)); buf, speaking, silence, speech = [], False, 0, 0
-                    preroll.clear()
-        except Exception as e:
-            log(f"listener error: {e}")
-            print(f"[mic] continuous listener stopped: {e}")
-        finally:
-            try:
-                stream.stop(); stream.close()
-            except Exception:
-                pass
-            log(f"listener stopped (session peak rms={session_peak:.4f})")
-
-    def _emit(self, samples) -> None:
-        try:
-            self.on_utterance(samples)
-        except Exception as e:
-            print(f"[mic] utterance callback error: {e}")

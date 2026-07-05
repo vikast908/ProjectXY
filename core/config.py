@@ -69,20 +69,39 @@ DESTRUCTIVE_MARKERS = [
 ]
 DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
 
-# --- audio ---
-# distil-small.en: markedly better than base.en on names/technical words, still CPU-fast.
-# (One-time ~150MB model download on first run.) Override with PROJECTXY_WHISPER_SIZE.
-STT_MODEL_SIZE = os.environ.get("PROJECTXY_WHISPER_SIZE", "distil-small.en")  # tiny/base/small/distil-small.en...
-STT_BEAM_SIZE = int(os.environ.get("PROJECTXY_WHISPER_BEAM", "1"))  # distil is greedy-tuned; bench: b5 = +0.15s, same text
-# Biases the decoder toward this domain's vocabulary so proper nouns aren't mangled
-# (the "agent"->"Asian" class of error). Keep it short; it's prepended each decode.
+# --- audio: speech-to-text (design §7) ---
+# Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
+# CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12); stt.py adds their DLLs to PATH and
+# falls back to CPU if CUDA can't load. GPU lets a big, accent-accurate model run fast.
+STT_DEVICE = os.environ.get("PROJECTXY_STT_DEVICE", "auto").lower()      # auto | gpu | cpu
+# Model per device. large-v3 is markedly better on non-US accents (e.g. Indian English) and is
+# fast on GPU; the CPU fallback keeps a small distilled model so voice stays usable without a GPU.
+STT_MODEL_GPU = os.environ.get("PROJECTXY_WHISPER_GPU", "large-v3")
+STT_MODEL_CPU = os.environ.get("PROJECTXY_WHISPER_CPU", "distil-small.en")
+STT_MODEL_SIZE = os.environ.get("PROJECTXY_WHISPER_SIZE", "")            # explicit override (both devices)
+STT_BEAM_SIZE = int(os.environ.get("PROJECTXY_WHISPER_BEAM", "5"))       # beam search aids accented speech
+# Prepended each decode to bias vocabulary AND prime the accent (proper nouns, domain terms).
 STT_INITIAL_PROMPT = os.environ.get(
     "PROJECTXY_WHISPER_PROMPT",
-    "Jarvis assistant. Terms: OpenRouter, DeepSeek, agent, GitHub, README, Python, "
-    "VS Code, Chrome, screenshot, overlay, memory, Kokoro.")
+    "The following is clear speech from an Indian English speaker talking to their assistant. "
+    "Terms: Jarvis, OpenRouter, DeepSeek, agentic, GitHub, README, Python, VS Code, Chrome, "
+    "screenshot, overlay, memory, Kokoro, Hermes.")
 SAMPLE_RATE = 16000
-VAD_SILENCE_MS = 600          # end-of-utterance silence to endpoint (preroll guards onsets)
-VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset, so word starts aren't clipped
+
+# --- audio: voice activity + endpointing (design §7) ---
+VAD_PREROLL_MS = 300          # audio kept BEFORE speech onset so word starts aren't clipped
+VAD_SILENCE_MS = int(os.environ.get("PROJECTXY_VAD_SILENCE_MS", "800"))  # end-of-turn silence (was 600 — too eager)
+VAD_USE_SILERO = os.environ.get("PROJECTXY_VAD_SILERO", "1") != "0"      # neural VAD (bundled), else energy
+VAD_SPEECH_PROB = float(os.environ.get("PROJECTXY_VAD_PROB", "0.5"))     # Silero speech probability threshold
+# Semantic endpointing: if the transcript trails off on a continuation word ("… and", "… to"),
+# the speaker likely isn't done — wait this long for them to resume, then MERGE, before finalizing.
+VAD_CONTINUE_MS = int(os.environ.get("PROJECTXY_VAD_CONTINUE_MS", "1500"))
+# Barge-in: keep the mic open while the assistant speaks so you can talk over it. Echo-aware —
+# needs sustained speech (BARGE_MIN_MS) ABOVE the measured echo floor × BARGE_ECHO_FACTOR to
+# interrupt, so it doesn't trip on the assistant's own voice. Best with headphones. 0 disables.
+BARGE_IN = os.environ.get("PROJECTXY_BARGE_IN", "1") != "0"
+BARGE_MIN_MS = int(os.environ.get("PROJECTXY_BARGE_MIN_MS", "500"))
+BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
 
 # --- TTS voice / accent / speed / effect (design §7) ---
 # Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English).

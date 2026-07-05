@@ -51,6 +51,8 @@ class App:
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
         if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
+        if _ui.get("stt_device"): config.STT_DEVICE = _ui["stt_device"]   # persisted STT compute device
+        if _ui.get("barge_in") is not None: config.BARGE_IN = bool(_ui["barge_in"])  # talk-over toggle
         try:
             if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
         except (TypeError, ValueError):
@@ -66,6 +68,10 @@ class App:
         self.last_ocr_boxes: list = []    # OCR text boxes (screen coords) for click-by-text
         self._browser_active_turn = False  # once a browser tool runs, lock the turn to browser context
         self._last_turn_used_browser = False  # previous turn drove the browser (continuation lock, item 12)
+        self._barge_pending = False        # a barge-in just fired → let its utterance through the turn guard
+        self._pending_audio = None         # semantic endpointing: held audio that trailed off mid-thought
+        self._pending_text = ""            # its transcript (finalized if no continuation arrives)
+        self._pending_timer = None         # loop timer that finalizes a held utterance
         self.enable_actions = True         # Phase 2 tools on/off
         self.shadow_mode = True            # preview actions before executing (design §9)
         # deepseek-v4-flash has no image input (confirmed via the P0.1 smoke test),
@@ -191,7 +197,8 @@ class App:
                 json.dumps({"orb": self.orb_design, "memory": self.memory_on,
                             "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                             "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
-                            "ocr_device": config.OCR_DEVICE}))
+                            "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
+                            "barge_in": config.BARGE_IN}))
         except Exception:
             pass
 
@@ -228,6 +235,15 @@ class App:
             config.dlog(f"[ocr] engine rebuild failed: {e}")
         await self.emit_config()
 
+    async def _reload_stt_bg(self):
+        """Reload the STT model for a new device off the event loop (a GPU model's first use can
+        download several GB), then refresh config so the panel shows the effective device."""
+        try:
+            await asyncio.to_thread(stt._get_model)
+        except Exception as e:
+            config.dlog(f"[stt] model reload failed: {e}")
+        await self.emit_config()
+
     def _config_msg(self) -> dict:
         from core.audio import effects
         from core.perception import ocr
@@ -239,7 +255,11 @@ class App:
                 "voices": config.VOICE_CATALOG, "effects": effects.CATALOG,
                 "ocr_device": config.OCR_DEVICE,          # user preference (auto/gpu/cpu)
                 "ocr_gpu": ocr.gpu_available(),           # is a GPU onnxruntime provider present?
-                "ocr_effective": ocr.resolve_device(config.OCR_DEVICE)}   # what OCR actually runs on
+                "ocr_effective": ocr.resolve_device(config.OCR_DEVICE),   # what OCR actually runs on
+                "stt_device": config.STT_DEVICE,          # speech-recognition device preference
+                "stt_gpu": stt.gpu_available(),           # is a CUDA device present for STT?
+                "stt_effective": stt.current_device(),    # what STT is actually using
+                "barge_in": config.BARGE_IN}              # talk-over-the-assistant enabled?
 
     def _preview_voice(self) -> None:
         """Speak a short line in the newly-chosen voice/speed/effect (skip mid-turn)."""
@@ -397,6 +417,14 @@ class App:
             self._save_ui()
             self._spawn(self._rebuild_ocr_bg())  # rebuild the engine off-loop (RapidOCR init ~1-2s)
             await self.emit_config()
+        elif t == "set_stt_device":              # GPU / CPU / auto for speech recognition
+            stt.set_device(m.get("value", "auto"))
+            self._save_ui()
+            self._spawn(self._reload_stt_bg())   # reload model off-loop (GPU large-v3: 1st use downloads ~3GB)
+            await self.emit_config()
+        elif t == "set_barge":                   # let the user talk over the assistant
+            config.BARGE_IN = bool(m.get("on"))
+            self._save_ui(); await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())
         elif t == "get_config":
@@ -521,10 +549,11 @@ class App:
             self.sm.to(State.LISTENING)
         self.listener = mic.ContinuousListener(
             on_utterance=self._on_utterance,
-            # Gate the mic while ANY reply audio is pending (speaking OR still-queued
-            # sentences) or a turn is running — else the mic hears the agent between
-            # sentences and self-triggers.
-            is_paused=lambda: tts.busy() or self._turn_busy(),
+            # Hard pause only (user asked to stop listening). While the assistant SPEAKS we no
+            # longer fully gate — the listener runs echo-aware barge-in so you can talk over it.
+            is_paused=lambda: self.sm.state == State.PAUSED,
+            is_speaking=lambda: tts.busy() or self._turn_busy(),
+            on_barge=self._on_barge,
         )
         if not await asyncio.to_thread(self.listener.start):   # True only if the mic actually opened
             self.listener = None
@@ -548,18 +577,37 @@ class App:
         return self._turn_task is not None and not self._turn_task.done()
 
     def _on_utterance(self, samples):
-        # called from the listener thread; hop to the loop
+        # called from the listener thread; hop to the loop. A barge-in utterance is allowed
+        # through even though a turn is (being) cancelled — _barge_pending bridges the gap.
         busy = self._turn_busy()
-        config.dlog(f"[mic] utterance received (turn_busy={busy})")
-        if busy:
+        config.dlog(f"[mic] utterance received (turn_busy={busy} barge={self._barge_pending})")
+        if busy and not self._barge_pending:
             return
         self.loop.call_soon_threadsafe(self._launch_turn, samples)
 
     def _launch_turn(self, samples):
-        if self._turn_busy():
+        if self._turn_busy() and not self._barge_pending:
             return
+        self._barge_pending = False
         config.dlog("[turn] launching from audio")
         self._turn_task = asyncio.create_task(self._turn_from_audio(samples))
+
+    def _on_barge(self):
+        """Called from the listener thread the instant a barge-in is detected — hop to the loop
+        and stop the assistant so the user can talk over it."""
+        self.loop.call_soon_threadsafe(self._handle_barge)
+
+    def _handle_barge(self):
+        config.dlog("[turn] barge-in: interrupting the reply")
+        trace.event("barge_in")
+        self._barge_pending = True
+        self._pending_audio = None            # discard any held (trailed-off) audio
+        self._cancel_pending_timer()
+        self.stop_speaking()
+        if self.hermes_mode and self.hermes is not None:
+            self.hermes.cancel()
+        if self._turn_task and not self._turn_task.done():
+            self._turn_task.cancel()
 
     async def _shutdown(self):
         """Turn the agent fully off (requested from the overlay's 'Turn off')."""
@@ -607,6 +655,17 @@ class App:
     # --- turns ----------------------------------------------------------
     async def _turn_from_audio(self, samples):
         import time as _t
+        # Semantic endpointing: fold in any held (trailed-off) utterance and transcribe the
+        # MERGED audio as one coherent request, so a mid-thought pause doesn't split the sentence.
+        if self._pending_audio is not None:
+            import numpy as np
+            self._cancel_pending_timer()
+            try:
+                samples = np.concatenate([self._pending_audio, samples])
+            except Exception:
+                pass
+            self._pending_audio = None
+            self._pending_text = ""
         n = 0 if samples is None else len(samples)
         config.dlog(f"turn: transcribe start ({n} samples)")
         _t0 = _t.time()
@@ -623,7 +682,41 @@ class App:
         if not text:
             await self.emit({"type": "transcript", "role": "system", "text": "(didn't catch that)"})
             return
+        # If the speaker trailed off on a continuation word ("… open the") they're likely
+        # mid-thought — hold briefly and merge what comes next instead of firing a half request.
+        if (config.VAD_CONTINUE_MS > 0 and stt.looks_incomplete(text)
+                and n < config.SAMPLE_RATE * 15):
+            self._pending_audio = samples
+            self._pending_text = text
+            self._schedule_pending_finalize()
+            config.dlog(f"[turn] semantic hold ({config.VAD_CONTINUE_MS}ms): {text!r}")
+            return
         await self._start_turn(text, source="voice")
+
+    def _schedule_pending_finalize(self):
+        self._cancel_pending_timer()
+        self._pending_timer = self.loop.call_later(
+            config.VAD_CONTINUE_MS / 1000.0, self._finalize_pending)
+
+    def _cancel_pending_timer(self):
+        if self._pending_timer is not None:
+            try:
+                self._pending_timer.cancel()
+            except Exception:
+                pass
+            self._pending_timer = None
+
+    def _finalize_pending(self):
+        """No continuation arrived within the window → treat the held utterance as complete."""
+        self._pending_timer = None
+        if self._pending_audio is None:
+            return
+        text = self._pending_text
+        self._pending_audio = None
+        self._pending_text = ""
+        if text.strip() and not self._turn_busy():
+            config.dlog(f"[turn] semantic finalize: {text!r}")
+            self._turn_task = self._spawn(self._start_turn(text, source="voice"))
 
     async def _start_turn(self, text: str, source: str = "text"):
         if not text.strip():

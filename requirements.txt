@@ -12,7 +12,11 @@ websockets>=12.0        # IPC to the Electron overlay
 # --- Tier 1: Phase 1 (voice + perception) ---
 mss>=9.0                # screenshots
 Pillow>=10.0            # image encoding
-faster-whisper>=1.0     # local STT
+faster-whisper>=1.0     # local STT (hotwords + bundled Silero VAD need >=1.1)
+# GPU speech-to-text (optional but recommended on an NVIDIA GPU): lets faster-whisper run large-v3
+# fast via CTranslate2. Install these two, then set STT to GPU in Settings.
+# nvidia-cublas-cu12      # CUDA cuBLAS runtime (GPU STT)
+# nvidia-cudnn-cu12       # cuDNN runtime (GPU STT)
 sounddevice>=0.4        # mic capture + audio playback
 numpy>=1.26
 # kokoro                # local TTS  (install per Kokoro's instructions; pin per your CUDA/CPU)

@@ -62,6 +62,7 @@
         <label class="chk"><input type="checkbox" id="shadow" /><span>Preview actions before running</span></label>
         <label class="chk risky"><input type="checkbox" id="actions" /><span>Enable desktop control (click / type / run)<small>⚠ Lets Jarvis move your mouse, type, and run commands on this computer.</small></span></label>
         <label class="chk"><input type="checkbox" id="hermes" /><span>Use Hermes brain <span class="muted">(experimental — routes to Hermes Agent)</span></span></label>
+        <label class="chk"><input type="checkbox" id="bargein" /><span>Let me talk over the assistant <span class="muted">(barge-in — best with headphones)</span></span></label>
         <div class="setrow"><label>Orb</label>
           <div class="inline">
             <select id="orbdesign">
@@ -90,6 +91,12 @@
           </select></div>
         <div class="setrow"><label>Voice effect</label>
           <select id="ttseffect"></select></div>
+        <div class="setrow"><label>Speech recognition <span class="muted" id="stthint"></span></label>
+          <select id="sttdevice">
+            <option value="auto">Auto — GPU if available</option>
+            <option value="gpu">GPU (accurate, large model)</option>
+            <option value="cpu">CPU (fast, small model)</option>
+          </select></div>
         <div class="setrow"><label>Screen OCR <span class="muted" id="ocrhint"></span></label>
           <select id="ocrdevice">
             <option value="auto">Auto — GPU if available</option>

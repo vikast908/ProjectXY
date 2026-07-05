@@ -345,6 +345,38 @@ the truth, and the panel shows the effective device + an install hint when GPU i
 default CPU-only `onnxruntime` build has none). "gpu"/"auto" fall back to CPU safely. Applies to both the
 local loop and the Hermes MCP capture path (shared `ocr.py`).
 
+### Update — 2026-07-05 (voice overhaul: accent accuracy + pauses + barge-in)
+
+Two goals: understand a strong (Indian English) accent, and handle pauses/interruption like a person.
+
+**Accent accuracy (STT).** `distil-small.en` (English-distilled, small) was the wrong model for accented
+English. Now (`core/audio/stt.py`, `config.STT_*`):
+- **GPU by default** — `STT_DEVICE=auto` runs faster-whisper on the RTX via CTranslate2. The CUDA
+  runtime ships as pip wheels (`nvidia-cublas-cu12` + `nvidia-cudnn-cu12`); `stt._add_cuda_dlls()`
+  prepends `nvidia/*/bin` to PATH so CTranslate2 can load them on Windows. Any GPU failure falls back
+  to CPU, then `base.en`, so voice never dies. Selectable in Settings (auto/gpu/cpu).
+- **large-v3 on GPU** (`STT_MODEL_GPU`; `distil-small.en` on CPU) — far better on non-US accents.
+  Measured: model load ~10s once at warm; **~0.6s/utterance** regardless of length; a Kokoro→STT
+  round-trip scored **100%** word overlap. (First GPU use downloads ~3GB.)
+- **Decode tuned for accents** — **beam search** (5, was greedy 1), whisper **temperature fallback**
+  `(0.0…1.0)` to recover low-confidence segments, an **Indian-English `initial_prompt`** + domain vocab,
+  plus the learned mishear terms. Hallucination-loop rejection kept.
+
+**Pauses & turn-taking (`core/audio/mic.py`, `main._turn_from_audio`).**
+- **Neural VAD** — a Silero VAD (bundled with faster-whisper, run via onnxruntime, **no new dep**;
+  `VAD_USE_SILERO`) replaces the raw energy threshold for speech/non-speech, with energy as fallback.
+- **Less eager endpointing** — base end-silence 600 → **800ms** (`VAD_SILENCE_MS`) so a natural pause
+  isn't read as end-of-turn.
+- **Semantic endpointing** — if the transcript trails off on a continuation word ("… open the", "… and";
+  `stt.looks_incomplete`), the turn is **held** `VAD_CONTINUE_MS` (1.5s) and the continuation is **merged**
+  (audio concatenated + re-transcribed) instead of firing a half request.
+- **Echo-aware barge-in** (`BARGE_IN`, chosen by the user) — the mic stays open while the assistant
+  speaks; a barge needs sustained speech **above the measured echo floor × `BARGE_ECHO_FACTOR`** for
+  `BARGE_MIN_MS`, so it doesn't trip on the assistant's own voice (best with headphones). On detection,
+  `on_barge` stops the reply instantly; the utterance then starts a fresh turn. Off → mic gated while
+  speaking (old behavior). All of it is flag-guarded and degrades to the prior proven path.
+- Settings: **Speech recognition** device select + **"Let me talk over the assistant"** toggle; persisted.
+
 ---
 
 ## 1. Architecture

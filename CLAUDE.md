@@ -6,7 +6,8 @@ lessons list and current state. These rules exist because we already hit each fa
 
 **What this is:** "Jarvis", an always-on Windows 11 voice + screen overlay agent. A Python **core**
 (`python -m core.main`, WebSocket `127.0.0.1:8765`) + an Electron **overlay** (ambient orb + control
-panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper `distil-small.en`;
+panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper (GPU `large-v3` /
+CPU `distil-small.en`, device-selectable — §Voice input);
 TTS = Kokoro (local, **voice/accent/speed/effect configurable** — §Voice); browser control =
 Playwright/CDP. **Optional:** route turns to a local **Hermes Agent** over ACP instead of the built-in
 loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§0 = as-built) → `plan.md`
@@ -46,6 +47,19 @@ tool calls, tool args + results incl. which click resolver won, timings, traceba
 - **Speech:** sanitize at the single choke point `tts.speak()` (never make callers strip markdown).
   Keep answers concise via the **prompt** (voice-first summary) — do NOT truncate and say "the rest
   is on your screen" (removed; the user is listening, may have no panel). It's a voice assistant.
+- **Voice input (STT) is accent-tuned + device-selectable** (`core/audio/stt.py`, `config.STT_*`):
+  GPU (`STT_DEVICE=auto`) runs **`large-v3`** on the RTX via CTranslate2 (~0.6s/utterance; needs pip
+  `nvidia-cublas-cu12`+`nvidia-cudnn-cu12`, whose DLLs `stt._add_cuda_dlls()` adds to PATH); CPU falls
+  back to `distil-small.en` then `base.en`. **beam=5 + temperature fallback + an Indian-English
+  `initial_prompt`** for accent robustness; learned mishear terms via `append_terms`. Settings → Speech
+  recognition; persisted. Change the model per device with `STT_MODEL_GPU`/`STT_MODEL_CPU`.
+- **Endpointing/turn-taking (`core/audio/mic.py`):** neural **Silero VAD** (bundled with faster-whisper,
+  onnxruntime, no new dep; `VAD_USE_SILERO`, energy fallback); base end-silence **800ms** (`VAD_SILENCE_MS`)
+  so pauses don't cut you off; **semantic endpointing** holds+merges a turn that trails off on a
+  continuation word (`stt.looks_incomplete`, `VAD_CONTINUE_MS`, in `main._turn_from_audio`); **echo-aware
+  barge-in** (`BARGE_IN`) keeps the mic open while speaking and interrupts only on speech above the echo
+  floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS`. All flag-guarded → degrade to the prior energy-VAD path.
+  Mic-side behaviour needs LIVE tuning (can't be validated headlessly); flags above are the knobs.
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
   char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
   once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:
