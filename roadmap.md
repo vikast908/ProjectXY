@@ -146,12 +146,20 @@ vision nested, grouped by session; memory-loop calls tagged separately. Installe
 `.claude/skills/langfuse/` (query traces via `npx langfuse-cli`). First-day payoff: the traces caught
 reasoning tokens starving `_chat_json` to empty content (fixed — reasoning disabled on those calls).
 
+**Same-day follow-up — LLM-as-judge evaluations ✅ (design §0):** four rules live in Langfuse, all scoped
+to the `brain-turn` final answer (never internal generations), sampling=1: **Helpfulness**, **Answer
+Relevance**, custom **Voice Conciseness** (is it speakable — short, direct, no markdown walls),
+**Toxicity**. Hermes turns are traced (`brain-turn` span, tag `hermes`) so both brains get scored.
+
 Deferred polish (nice-to-have, surfaced from the first traces):
 - Set **`OTEL_SERVICE_NAME=projectxy`** — traces currently show `service.name: unknown_service`.
 - Optional static **`user_id`** on traces for dashboard completeness (single-user app, low value today).
 - **Tighter OpenAI connect timeout** — one dead-network turn hung ~12.5s on the first connect before the
   retry ladder kicked in; a ~3s connect timeout would fail faster (matters for a real-time voice loop).
-- **Scores / user feedback** — capture thumbs/quality as Langfuse scores (skill has `user-feedback.md`).
+- **Scores / user feedback** — capture thumbs/quality as Langfuse scores (skill has `user-feedback.md`);
+  would complement the judge scores with ground truth from the actual user.
+- **Judge calibration** — once enough scores accrue, sanity-check Voice Conciseness / Helpfulness against
+  a few hand-labeled turns (skill has `judge-calibration.md`).
 
 ## Performance / quality
 

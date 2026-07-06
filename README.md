@@ -38,8 +38,11 @@ scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 
 > **Speculative Perception Cache** (7–11× faster), GPU STT (faster-whisper large-v3-turbo), **orb
 > overhaul** (14 designs + color picker), **production-feel hardening** (attention gate / wake word,
 > earcons, spoken-error translation, LLM retry, progress narration, mic hot-swap recovery, audio ducking,
-> supervisor + `.maintenance` marker, single-instance guard, ready signal — FR-24/25/26). Next: land
-> Hermes branch / Gmail email skill (`roadmap.md`).
+> supervisor + `.maintenance` marker, single-instance guard, ready signal — FR-24/25/26). **2026-07-06:**
+> optional **Langfuse tracing + LLM-as-judge evaluations** (Helpfulness / Answer Relevance / custom Voice
+> Conciseness / Toxicity on every final answer, both brains), speech simplified to **Whisper + Kokoro
+> only** (Parakeet/Chatterbox removed — GPU hangs), **spoken "stop"** aborts a running task, activity
+> pills resolve to ✓/✗. Next: land Hermes branch / Gmail email skill (`roadmap.md`).
 
 ## Quick start
 

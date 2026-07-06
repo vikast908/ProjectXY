@@ -608,6 +608,32 @@ Recognition-engine + Voice-engine selectors and the entire voice-clone add/selec
 now-dead clone-cleaning deps (`imageio-ffmpeg`, `noisereduce`, `nara_wpe`). **Supersedes the 2026-07-05
 "pluggable speech engines" and "voice cloning" entries above (FR-21/FR-22).**
 
+### Update — 2026-07-06 (spoken "stop", activity-pill end states, LLM-as-judge evaluations)
+
+- **Spoken "stop" aborts a running task** (`config.VOICE_STOP`, default on; `PROJECTXY_VOICE_STOP=0`
+  reverts): the progress narrator *promised* "say stop if you want me to drop it", but no path handled
+  it — during a turn's silent tool execution the mic was gated (echo mode keyed on `turn_busy`), so a
+  spoken "stop" was dropped, or transcribed after the turn and answered conversationally (the trace
+  showed `USER: 'I would like you to stop.'` → `"Understood. I'll stop here."` as a *new turn*). Now
+  the mic stays open during silent execution; `main._maybe_stop_from_audio` transcribes mid-turn
+  speech and on a stop word — `stop/cancel/abort/quit/halt` (whole-token) or phrases like "stop it" /
+  "never mind" / "that's enough" — calls `on_kill()` (trace kind `voice_stop`). Any other mid-turn
+  speech is ignored, so a mutter can never spawn an overlapping turn. Mic-side behaviour → live tuning.
+- **Activity pill reaches an end state** (`overlay/renderer/app.js`/`app.css`): terminal statuses now
+  include Hermes/ACP's `completed`/`success`/`failed` alongside done/stopped/canceled/killed/error —
+  previously a Hermes turn's pill span forever. Error/failed shows a **red ✗**, other terminals a ✓.
+- **LLM-as-judge evaluations (Langfuse, US cloud)** — four rules, all scoped to the **`brain-turn` root
+  span** (the final spoken answer — never internal memory/vision/tool generations), sampling=1:
+  **Helpfulness** (managed), **Answer Relevance** (managed `Relevance`), **Voice Conciseness** (custom:
+  is the answer *speakable* — short, direct, no markdown walls), **Toxicity** (managed). The original
+  UI-created Helpfulness rule was mis-scoped — filter `type=GENERATION` judged every internal call and
+  the mapping fed *input* to both `query` and `generation`, so the judge scored the prompt against
+  itself ("merely echoes the input" 0s = noise). Fixed via PATCH (filter `type=SPAN name=brain-turn`,
+  `generation`→output). Gotchas: evaluators score **new traces only** (no backfill), and in Hermes mode
+  nothing was traced until `HermesBrain.run_turn` got its `brain-turn` span (entry above). Verified
+  live end-to-end: one Hermes turn scored Helpfulness=1 / Relevance=1 / Conciseness=1 / Toxicity=0.
+  Rules live in Langfuse (not the repo); see roadmap §Observability for deferred polish.
+
 ---
 
 ## 1. Architecture

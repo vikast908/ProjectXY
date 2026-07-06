@@ -160,6 +160,12 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
   (`scripts/supervisor.ps1`, 20s health-check, `.maintenance` marker); single-instance guard; atomic
   config writes; ready signal (`{type:"ready"}` + chime); `skills/help.md`. Unit-tested headlessly;
   verified live. (design §0, FR-24/25/26)
+- **P3.14 Observability: Langfuse tracing + LLM-as-judge evals** ✅ *(shipped 2026-07-06 —
+  NFR-Observability)* — every brain/memory/vision LLM call traced via the Langfuse OpenAI drop-in
+  (opt-in via keys; no-op otherwise; `core/telemetry.py`); one trace per turn (both brains), grouped by
+  session; four judge rules score each final answer (Helpfulness, Answer Relevance, custom Voice
+  Conciseness, Toxicity). Same-day payoff: caught + fixed the reasoning-starvation memory bug and a
+  mis-scoped evaluator. Spoken **"stop"** mid-task (`VOICE_STOP`) landed alongside. (design §0)
 
 ## 5. Risks & mitigations
 - **Model capability (vision/tools) unconfirmed** → P0.1 gates the build; design degrades to UIA/OCR text if vision is absent.

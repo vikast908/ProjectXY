@@ -63,6 +63,11 @@ WS bind, and `Brain.client` is lazy for the same reason. **When a reasoning-by-d
 v4) makes a `max_tokens`-capped JSON call, disable reasoning** (`extra_body={"reasoning":{"enabled":
 False}}`) — hidden reasoning can eat the whole cap and starve `content` to None (fixed in
 `mind._chat_json`; it now logs `memory_error: empty content` instead of failing silently).
+**LLM-as-judge evaluations** run in Langfuse (rules live there, not in the repo): Helpfulness / Answer
+Relevance / custom **Voice Conciseness** / Toxicity, all scoped to the `brain-turn` root span (the final
+answer — never internal generations), mapped `query`→input + `generation`→output. Gotchas: evaluators
+score NEW traces only (no backfill), and a mode that produces no `brain-turn` spans gets zero scores —
+which is why Hermes turns are wrapped in the same span.
 
 ## Changing behavior — prefer skills over code
 
@@ -84,6 +89,12 @@ False}}`) — hidden reasoning can eat the whole cap and starve `content` to Non
   `ATTENTION_WINDOW_S=75s`, reset by every addressed turn, end of speech, PTT, or barge-in.
   WS `set_attention`; persisted. **Barge-in must bump the attention window** (already does) — or an
   expired window silently eats the interruption.
+- **Spoken "stop" aborts a running task** (`config.VOICE_STOP`, default on): the mic stays OPEN during
+  a turn's silent tool execution; `main._maybe_stop_from_audio` kills the turn on a stop word
+  (`stop/cancel/abort/quit/halt` whole-token, or "stop it"/"never mind"/"that's enough"; trace kind
+  `voice_stop`) and IGNORES all other mid-turn speech (never becomes a new turn). Before this, the
+  narrator's "say stop" promise had no handler — a spoken stop was answered as a new turn after the
+  fact. `PROJECTXY_VOICE_STOP=0` reverts to the gated-mic behavior.
 - **Earcons / never speak raw errors:** `tts.chime(kind)` plays numpy-synthesized cues (listen / off /
   ack / error / ready) via `_audio_q.put_nowait` — use `put_nowait`, never blocking `put`, from
   event-loop code. Raw error strings are translated by `_friendly_error` before speaking; junk/empty
