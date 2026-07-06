@@ -108,6 +108,7 @@ body{display:flex;flex-direction:column;height:100vh;overflow:hidden;}
 .activity-line .adone{flex-shrink:0;color:var(--accent);display:none;}
 .activity.done .adone{display:inline;}
 .activity.error .activity-line{border-color:#d6435b40;} .activity.error .atext{color:var(--red);}
+.activity.error .adone{color:var(--red);}   /* failed → red ✗ (JS sets the glyph) */
 @keyframes spin{to{transform:rotate(360deg)}}
 .activity-steps{display:none;flex-direction:column;gap:2px;font-family:var(--mono);font-size:11.5px;
   color:var(--ink-faint);text-align:left;background:var(--paper-2);border:1px solid var(--grid);

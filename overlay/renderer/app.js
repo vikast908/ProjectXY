@@ -160,14 +160,20 @@ function addActivity(text, kind) {
   }
   const steps = g.querySelector('.activity-steps');
   const st = document.createElement('div'); st.textContent = text;
-  if (kind === 'error') st.className = 'st-error';
-  else if (kind === 'done') st.className = 'st-done';
+  if (kind === 'error' || kind === 'failed') st.className = 'st-error';
+  else if (['done', 'completed', 'success'].includes(kind)) st.className = 'st-done';
   steps.appendChild(st);
   g.querySelector('.atext').textContent = text;
   const n = steps.children.length;
   g.querySelector('.acount').textContent = n > 1 ? `${n} steps` : '';
-  g.classList.toggle('done', ['done', 'stopped', 'canceled', 'killed', 'error'].includes(kind));
-  g.classList.toggle('error', kind === 'error');
+  // Terminal statuses stop the spinner and show an end icon. Include the Hermes/ACP
+  // statuses ("completed"/"success"/"failed") — omitting them left the loader spinning
+  // forever on Hermes turns. Errors get a red ✗; everything else a ✓.
+  const FAIL = ['error', 'failed'];
+  const TERMINAL = ['done', 'stopped', 'canceled', 'cancelled', 'killed', 'completed', 'success', ...FAIL];
+  g.classList.toggle('done', TERMINAL.includes(kind));
+  g.classList.toggle('error', FAIL.includes(kind));
+  g.querySelector('.adone').textContent = FAIL.includes(kind) ? '✗' : '✓';
   refreshEmpty(); scroll();
 }
 function renderTurns(turns) {
@@ -303,31 +309,6 @@ function fillConfig(m) {
   }
   if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
   if (m.attention) $('attention').value = m.attention;
-  // STT / TTS engine selectors + install-status hints
-  if (m.stt_engine) $('sttengine').value = m.stt_engine;
-  if (m.stt_engine_effective !== undefined)
-    $('sttenghint').textContent = (m.stt_engine === 'parakeet' && !m.parakeet_installed)
-      ? '— not installed, using Whisper' : `— ${m.stt_engine_effective}`;
-  if (m.tts_engine) $('ttsengine').value = m.tts_engine;
-  if (m.tts_engine_effective !== undefined)
-    $('ttsenghint').textContent = (m.tts_engine === 'chatterbox' && !m.chatterbox_installed)
-      ? '— not installed, using Kokoro' : `— ${m.tts_engine_effective}`;
-  // Cloned voices: built-in + saved clones, selectable by name
-  if (m.cloned_voices) {
-    const opts = ['<option value="">Built-in Chatterbox voice</option>'].concat(
-      m.cloned_voices.map((v) => `<option value="${v.ref}">★ ${v.name}</option>`));
-    $('clonevoice').innerHTML = opts.join('');
-    $('clonevoice').value = m.clone_ref || '';
-  }
-  // Show only the controls that apply to the ACTIVE engine (Kokoro has no cloning; Chatterbox
-  // ignores the Kokoro voice/speed; Parakeet ignores the Whisper device selector).
-  const cbx = m.tts_engine_effective === 'chatterbox';
-  toggleRow('clonerow', cbx); toggleRow('cloneaddrow', cbx);
-  toggleRow('voicerow', !cbx); toggleRow('speedrow', !cbx);
-  if (m.stt_engine_effective !== undefined) {
-    const pk = m.stt_engine_effective === 'parakeet';
-    toggleRow('sttdevicerow', !pk);
-  }
   // Orb color (auto = state-reactive default, else a fixed custom hue)
   if (m.orb_color !== undefined) {
     const auto = (m.orb_color === 'auto' || m.orb_color == null);
@@ -419,16 +400,6 @@ document.addEventListener('keydown', (ev) => {
 
 // Empty-state suggestion chips — one click sends the example ask (same path as typing it).
 document.querySelectorAll('.chip').forEach((c) => { c.onclick = () => send({ type: 'text', text: c.dataset.ask }); });
-
-// Voice-clone file picker (no more pasting paths by hand).
-$('clonebrowse').onclick = () => $('clonefile').click();
-$('clonefile').onchange = () => {
-  const f = $('clonefile').files[0];
-  if (!f) return;
-  const p = (window.overlay.getFilePath && window.overlay.getFilePath(f)) || f.path || '';
-  if (p) $('clonepath').value = p;
-  if (!$('clonename').value.trim()) $('clonename').value = f.name.replace(/\.[^.]+$/, '');
-};
 $('bg').onclick = () => window.overlay.hideOverlay();                       // run in background
 $('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
 window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
@@ -463,18 +434,6 @@ $('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('tt
 $('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
 $('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevice').value });
 $('sttdevice').onchange = () => send({ type: 'set_stt_device', value: $('sttdevice').value });
-$('sttengine').onchange = () => send({ type: 'set_stt_engine', value: $('sttengine').value });
-$('ttsengine').onchange = () => send({ type: 'set_tts_engine', value: $('ttsengine').value });
-$('clonevoice').onchange = () => send({ type: 'set_clone_ref', value: $('clonevoice').value });
-$('cloneadd').onclick = () => {
-  const n = $('clonename').value.trim(), p = $('clonepath').value.trim();
-  if (n && p) { send({ type: 'add_clone_voice', name: n, path: p }); $('clonename').value = ''; $('clonepath').value = ''; }
-};
-$('cloneremove').onclick = () => {
-  const sel = $('clonevoice');
-  const name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text.replace(/^★ /, '') : '';
-  if (name && sel.value) send({ type: 'remove_clone_voice', name });
-};
 $('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
 $('attention').onchange = () => send({ type: 'set_attention', value: $('attention').value });
 $('model').oninput = () => refreshDirty('model');

@@ -75,11 +75,6 @@
                 <option value="always">Always answer — respond to everything heard</option>
               </select></div>
             <label class="chk"><input type="checkbox" id="bargein" /><span>Let me talk over the assistant <span class="muted">(barge-in — best with headphones)</span></span></label>
-            <div class="setrow"><label>Recognition engine <span class="muted" id="sttenghint"></span></label>
-              <select id="sttengine">
-                <option value="parakeet">Parakeet — best for accents</option>
-                <option value="whisper">Whisper Large V3 Turbo</option>
-              </select></div>
             <div class="setrow" id="sttdevicerow"><label>Recognition device <span class="muted" id="stthint"></span></label>
               <select id="sttdevice">
                 <option value="auto">Auto — GPU if available</option>
@@ -90,21 +85,6 @@
 
           <div class="card">
             <h3><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></svg> Voice</h3>
-            <div class="setrow"><label>Voice engine <span class="muted" id="ttsenghint"></span></label>
-              <select id="ttsengine">
-                <option value="chatterbox">Chatterbox — most natural, cloneable</option>
-                <option value="kokoro">Kokoro — fast, lightweight</option>
-              </select></div>
-            <div class="setrow" id="clonerow"><label>Cloned voice <span class="muted">(Chatterbox)</span></label>
-              <div class="inline"><select id="clonevoice"></select><button id="cloneremove" class="mini" title="Remove this clone">✕</button></div></div>
-            <div class="setrow" id="cloneaddrow"><label>Add a clone <span class="muted">(~10s clip: .wav/.m4a/.mp3)</span></label>
-              <div class="inline">
-                <input id="clonename" type="text" placeholder="Name" style="max-width:130px" />
-                <input id="clonepath" type="text" placeholder="Pick a short voice clip…" />
-                <input id="clonefile" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg" hidden />
-                <button id="clonebrowse" class="mini">Browse…</button>
-                <button id="cloneadd" class="mini primary-mini">Add</button>
-              </div></div>
             <div class="setrow" id="voicerow"><label>Voice</label>
               <select id="ttsvoice"></select></div>
             <div class="setrow" id="speedrow"><label>Speed</label>
