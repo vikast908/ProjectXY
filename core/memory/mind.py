@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from core import config, trace
 
@@ -219,6 +220,11 @@ _REFLECT_SYS = (
     "do instead next time. If a 'Previous ...' block is shown and this turn corrects it (e.g. 'I "
     "said X, not Y', a repeated/rephrased request), record BOTH the corrected fact and a lesson "
     "about the misunderstanding (including any speech-recognition mishear, phrased as heard→meant). "
+    "Outcomes marked BLOCKED-BY-SAFETY-GUARD are the app's own guardrails intervening (desktop "
+    "tools disabled in a browser context, focus protection, etc.); the guard is working as designed. "
+    "The only valid lesson from one is that the agent chose a tool outside the current task context "
+    "— NEVER a workaround that routes around the guard (e.g. never suggest web/cloud file managers "
+    "for local file operations, never advise avoiding the shell for local file tasks). "
     "Use empty arrays if nothing durable. Be terse; max 3 of each."
 )
 
@@ -244,8 +250,16 @@ def reflect(store, session_id, user_text, answer, outcomes, prior=None) -> None:
                 f"Previous assistant reply: {(prior.get('answer') or '')[:300]}\n---\n")
     ctx += f"User said: {user_text}\nAssistant replied: {answer[:500]}\n"
     if outcomes:
+        def _status(o):
+            if o.get("ok"):
+                return "ok"
+            # Distinguish our own guardrails from real failures — reflect once codified a
+            # guard block as technique ("use a web file manager to delete local files").
+            # [DENIED is NOT a guard: that's the USER saying no, a legitimate lesson signal.
+            return ("BLOCKED-BY-SAFETY-GUARD"
+                    if str(o.get("result", "")).startswith("[blocked") else "FAILED")
         ctx += "Tool outcomes:\n" + "\n".join(
-            f"- {o['tool']}: {'ok' if o.get('ok') else 'FAILED'}: {str(o.get('result',''))[:160]}"
+            f"- {o['tool']}: {_status(o)}: {str(o.get('result',''))[:160]}"
             for o in outcomes)
     out = _chat_json(_REFLECT_SYS, ctx, max_tokens=400, name="memory-reflect")
     nf = nl = 0
@@ -368,6 +382,24 @@ def synthesize_profile(store) -> None:
         trace.event("memory_profile", chars=len(prof))
 
 
+def daily_maintenance(store) -> None:
+    """Once-a-day memory upkeep (2026-07-06): re-synthesize the profile from CURRENT facts —
+    so a deleted/superseded fact drops out of the always-injected profile instead of living
+    on stale (a deny-test artifact once stuck in it as "no arbitrary shell commands") — and
+    prune what no longer earns its space: facts superseded more than MEM_PRUNE_DAYS ago and
+    never-hit lessons older than that. Gated by mem_kv so dream ticks/restarts can't double-run."""
+    try:
+        last = float(store.kv_get("last_daily_maintenance") or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    if time.time() - last < 24 * 3600:
+        return
+    store.kv_set("last_daily_maintenance", str(time.time()))
+    counts = store.prune_memory(config.MEM_PRUNE_DAYS) if config.MEM_PRUNE_DAYS > 0 else {}
+    synthesize_profile(store)
+    trace.event("memory_daily", **counts)
+
+
 def dream(store) -> None:
     """Periodic consolidation ('sleep-time'): summarize any unsummarized sessions and
     re-synthesize the user profile. Cheap JSON LLM calls; the caller runs it off the loop."""
@@ -375,6 +407,7 @@ def dream(store) -> None:
         if not (s.get("summary") or "").strip() and s.get("count", 0) >= 3:
             summarize_session(store, s["id"])
     synthesize_profile(store)
+    daily_maintenance(store)   # once per 24h inside the regular dream cadence
 
 
 # --- M3: procedural skill proposal ------------------------------------------

@@ -371,6 +371,21 @@ class Store:
             self.conn.execute("UPDATE mem_lessons SET hits=hits+1 WHERE id=?", (lesson_id,))
             self.conn.commit()
 
+    # --- daily maintenance (design §12 refinement, 2026-07-06) ----------
+    def prune_memory(self, days: int) -> dict:
+        """Drop memory that no longer earns its space: facts superseded more than `days` ago
+        (supersede history is kept that long for 'what changed') and never-hit lessons older
+        than `days`. Returns counts for the trace."""
+        cutoff = time.time() - days * 86400
+        with self._lock:
+            nf = self.conn.execute(
+                "DELETE FROM mem_facts WHERE valid_to IS NOT NULL AND valid_to < ?",
+                (cutoff,)).rowcount
+            nl = self.conn.execute(
+                "DELETE FROM mem_lessons WHERE hits = 0 AND ts < ?", (cutoff,)).rowcount
+            self.conn.commit()
+        return {"facts_pruned": nf, "lessons_pruned": nl}
+
     def delete_lesson(self, lesson_id: int) -> None:
         with self._lock:
             self.conn.execute("DELETE FROM mem_lessons WHERE id=?", (lesson_id,))

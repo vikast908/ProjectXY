@@ -3,6 +3,21 @@
 Living list of things intentionally punted. Newest intent at top. See `design.md`
 §0 (as-built) and `plan.md` §4 (phases) for what's already shipped.
 
+## e2e suite v2 — ⏳ DEFERRED 2026-07-06 (finish tomorrow)
+
+`e2e_suite2.py` (~21 local-brain tasks ×5 + 12 Hermes tasks ×3, driven over WS with per-trial
+`clear_history`) ran against the live core; 61/~139 trials completed (56 passed) before the driver
+died. The poisoning chain it surfaced is fixed (design.md §0 2026-07-06 evening). Remaining:
+- **Finish the deferred phases tomorrow:** safety deny-path, browser, context, and ALL Hermes tasks
+  did not run — re-run them once the driver is stable.
+- **Fix the disk-free verifier to compare GiB.** 4 "failures" were a harness bug: Jarvis answered
+  178 GiB, the verifier computed 191 decimal GB and did a raw ±5 number match (unit mismatch) — Jarvis
+  was right. Compare GiB, or normalize units before the ±tolerance check.
+- **Scratch-DB / memory-off mode for e2e runs.** The suite's deny-paths and fake prompts learned into
+  PRODUCTION memory (poisoned facts/lessons/sessions/profile + wrote `skills/auto-*.md`); tonight's
+  cleanup was manual (exact-title + time-window matched). Give future runs a scratch DB (or force
+  `memory_on=off`) so tests can't write into the user's real memory.
+
 ## Production feel & self-healing — ✅ SHIPPED 2026-07-05 (FR-24/25/26; design.md §0)
 
 Evidence: `data/trace.jsonl` audit — 11% junk "..." answers (open mic answering a YouTube video),

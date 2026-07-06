@@ -61,6 +61,8 @@ class App:
         self.orb_color = _ui.get("orb_color", "auto")                   # "auto" (state-reactive) or a hue 0-360
         self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
         self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
+        # Destructive-action permissions: "allow" (default; no confirm prompts) / "ask" (design §9).
+        self.permission_mode = _ui.get("permissions", config.PERMISSION_MODE)
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
         if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
@@ -229,7 +231,8 @@ class App:
                  "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                  "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
                  "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
-                 "barge_in": config.BARGE_IN, "attention": self.attention_mode})
+                 "barge_in": config.BARGE_IN, "attention": self.attention_mode,
+                 "permissions": self.permission_mode})
         except Exception:
             pass
 
@@ -291,7 +294,8 @@ class App:
                 "stt_gpu": stt.gpu_available(),           # is a CUDA device present for STT?
                 "stt_effective": stt.current_device(),    # what STT is actually using
                 "barge_in": config.BARGE_IN,              # talk-over-the-assistant enabled?
-                "attention": self.attention_mode}         # smart (say "Jarvis") | always (answer everything)
+                "attention": self.attention_mode,         # smart (say "Jarvis") | always (answer everything)
+                "permissions": self.permission_mode}      # allow (no confirm prompts) | ask (design §9)
 
     def _preview_voice(self) -> None:
         """Speak a short line in the newly-chosen voice/speed/effect (skip mid-turn)."""
@@ -462,6 +466,11 @@ class App:
             self.attention_mode = v if v in ("smart", "always") else "smart"
             if self.attention_mode == "smart":
                 self._bump_attention()           # switching on shouldn't require "Jarvis" mid-chat
+            self._save_ui(); await self.emit_config()
+        elif t == "set_permissions":             # allow (no confirm prompts) | ask (confirm destructive)
+            v = (m.get("value") or "").lower()
+            self.permission_mode = v if v in ("allow", "ask") else "allow"
+            trace.event("permission_mode", mode=self.permission_mode)
             self._save_ui(); await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())

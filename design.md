@@ -24,6 +24,73 @@ The system is built and running. Deltas from the original plan below:
 - **Runtime:** runs on **`.venv312`** (Python 3.12) — Kokoro's deps don't build on 3.13. `scripts/run.ps1` prefers it.
 - **Debugging:** unified flushed trace at `data/projectxy.log` (WS / state / mic levels / turn / tts).
 
+### Update — 2026-07-06 (evening) (e2e-v2 poisoning fixes: browser lock, verify integrity, guard-immune memory, permission mode, daily maintenance)
+
+An e2e suite (`e2e_suite2.py`) run against the live core (61/~139 trials; 56 passed; safety/browser/
+context/all-Hermes phases deferred to tomorrow — `roadmap.md`) surfaced a memory-poisoning feedback
+chain that drove tonight's fixes. The chain: a voice turn "Jarvis, OpenRouter, OpenRouter, …" made the
+reflector write a lesson (`tool=browser_open`) "user repeats a term → open/navigate to it"; the next
+file-delete turn's forced post-condition verify recalled that lesson → a hallucinated
+`browser_open(openrouter.ai)` → the in-turn browser lock then **blocked the model's own `run_shell`
+verify** (`if exist …`) so it claimed success on the earlier exit-0; `_last_turn_used_browser` + the
+automation Chrome left foreground **hard-locked the NEXT (unrelated) file-delete turn to browser tools
+at round 0** → every desktop actuator blocked → honest stuck-bail → task failed; worse, the reflector
+then learned the guard's own blocks as policy ("for file ops in browser context use Google Drive/
+OneDrive"). Fixes (all landed, compile-checked):
+
+- **Browser continuation lock is now steer-only cross-turn (`core/brain/loop.py` ~line 85).** At turn
+  entry, if a browser is foreground AND the previous turn used browser tools, the model gets an explicit
+  **steer** ("if this continues the web task stay with `browser_*`; if it's a NEW desktop/file task use
+  the right desktop tool, e.g. `run_shell`, directly") — it no longer sets `app._browser_active_turn =
+  True`. The **HARD lock arms only when a mutating browser tool actually runs in the current turn**
+  (`tools._dispatch_browser`, `tools.py:280`, unchanged). Keystroke-leak protection is independent and
+  unchanged: `_DESKTOP_INPUT` tools stay blocked while a browser is the foreground window
+  (`tools.py` ~line 434). **Supersedes** the 2026-07-04 "context lock" block below, which hard-locked
+  follow-up turns via `_last_turn_used_browser` — that cross-turn hard lock is gone.
+- **Verify integrity (`core/brain/loop.py` ~line 185).** A **failed/blocked `capture_screen`/
+  `browser_read` no longer clears `mutated_unverified`** (a read that proved nothing is not
+  verification — the debt stands). A **mutating call whose result starts with `[blocked` / `[DENIED` /
+  `[you already tried` no longer sets `mutated_unverified`** (it never executed, so it owes no verify —
+  previously that phantom debt forced verification of an action that never happened).
+- **Reflector guard-block immunity (`core/memory/mind.py`).** Tool outcomes whose result starts with
+  `[blocked` are labeled **`BLOCKED-BY-SAFETY-GUARD`** (not `FAILED`) in the reflect context; `_REFLECT_
+  SYS` now instructs that the guard is correct by definition — the only valid lesson is that the agent
+  chose a tool outside the current context, **NEVER** a workaround that routes around the guard (never
+  web/cloud file managers for local files, never "avoid the shell"). **`[DENIED` (user said no) still
+  counts as a lesson-worthy failure** — that's a user signal, not a guard. `skills/files.md` gained a
+  matching rule: local files live on disk → file work is ALWAYS `run_shell` even if a browser is
+  open/focused, verify with `if exist`, never a web/cloud file manager.
+- **STT prompt-echo hallucination guard (`core/audio/stt.py`).** New `_echoes_prompt()` rejects any
+  transcript sharing a **5-word shingle** with the decode `initial_prompt` — Whisper on near-silence
+  "transcribed" the Indian-English `initial_prompt` back out ("The following is clear speech from an
+  Indian speaker…"), which became a real LLM turn + junk memory lessons. Both near-silence rejections
+  (repeat-loop and prompt-echo) now `config.dlog` the rejected text (previously silent).
+- **Permission mode — NEW user-facing setting.** `config.PERMISSION_MODE` (env `PROJECTXY_PERMISSIONS`,
+  values `allow` | `ask`, **DEFAULT `allow`**), persisted `ui_prefs.permissions`, WS `set_permissions`,
+  surfaced in `emit_config` as `permissions`. In `core/actions/permissions.py:guarded`, destructive
+  actions (`config.DESTRUCTIVE_TOOLS = {run_shell}` + `DESTRUCTIVE_MARKERS`) prompt for confirmation
+  **only in `ask` mode**; in `allow` mode (the default) they run without asking and emit trace event
+  **`permission_auto_allow`**. Unchanged brakes: the kill switch, spoken "stop" (`VOICE_STOP`), the
+  `ask_user` tool, and the shadow-preview countdown all still fire. Hermes `session/request_permission`
+  (`core/brain/hermes_acp.py._handle_permission`) now **auto-approves when `permission_mode == "allow"`
+  OR `HERMES_AUTO_APPROVE` is set**. Panel: Settings → System card has a new **Permissions** select
+  (`Always allow — never ask` / `Ask first — confirm risky actions`) wired via `overlay/renderer/app.js`
+  (`set_permissions`) with a live hint. **Supersedes** §9's "destructive actions always confirm" — that
+  is now the `ask`-mode behavior; `allow` is the shipped default.
+- **Daily memory maintenance — NEW (`core/memory/mind.py`).** `daily_maintenance(store)`: gated to
+  once/24h via `mem_kv['last_daily_maintenance']`, called at the end of every `dream()` tick (dream runs
+  every `MEM_DREAM_MINUTES`=20, off-loop). It **re-synthesizes the profile from CURRENT facts** (so
+  deleted/superseded facts drop out of the always-injected profile instead of persisting stale) and
+  calls new **`store.prune_memory(days)`**, which deletes facts superseded more than `config.MEM_PRUNE_
+  DAYS` (default **30**, env `PROJECTXY_MEM_PRUNE_DAYS`, `0` disables) days ago and never-hit (`hits=0`)
+  lessons older than that. Trace event `memory_daily` with the prune counts. **One-time offline cleanup
+  tonight:** deleted 11 poisoned/junk lessons, 2 test facts, 72 test sessions + their 220 turns
+  (exact-title + time-window matched), stripped "no arbitrary shell commands" and "test codeword" from
+  the `mem_kv` profile, and removed 3 test-generated `skills/auto-*.md` files.
+- **Regression verified live** before testing halted: browser turn (`browser_open` + `browser_read`)
+  followed by a file-delete turn → `run_shell` ran unblocked, the forced verify was satisfied by a real
+  `if exist` read, the file was deleted; trace shows zero `blocked` events.
+
 ### Update — 2026-07-04 (task-reliability + sessions + UI)
 
 - **Chat history is now sessions (ChatGPT-style).** The panel has a left **sidebar** listing past
@@ -148,6 +215,9 @@ A max-effort review fixed 15 correctness/robustness findings + a cleanup cluster
   `capture_screen`+`scroll` on the browser (blind — only sees the browser frame). Fixes: (a) once a
   browser tool runs this turn (`app._browser_active_turn`), desktop actuators (`type_text`,
   `click_*`, `press_keys`, `open_app`, `run_shell`) are **blocked** and steer to `browser_*`;
+  *(**Superseded 2026-07-06 evening**: the cross-turn continuation lock is now steer-only — the hard
+  lock arms only when a mutating browser tool actually runs in the CURRENT turn; keystroke-leak
+  blocking of `_DESKTOP_INPUT` while a browser is foreground is unchanged. See the newest §0 block.)*
   (b) when a browser is the foreground window, focus-dependent input tools are blocked (global
   media/volume keys exempt); (c) `capture_screen` detects a browser foreground and prepends a
   steer-to-browser note; (d) browser skill triggers expanded (post/write/draft/linkedin/…) so the
@@ -688,9 +758,12 @@ read-only tools dispatch directly.
 | `click_at(x, y)` | click raw coords (fallback) | shadow |
 | `type_text(text)` / `press_keys(keys)` / `scroll(dir, amount)` | keyboard/mouse into focused window | shadow |
 | `open_app(name)` | launch an app | shadow |
-| `run_shell(command)` | run a Windows cmd command | **confirm** |
+| `run_shell(command)` | run a Windows cmd command | **confirm (ask mode only)**¹ |
 | `clipboard_get()` / `clipboard_set(text)` | read / write the clipboard | no |
 | `ask_user(question)` | ask for confirmation/clarification (spoken + visual) | — |
+
+¹ **Permission mode** (§0 2026-07-06): destructive actions confirm only in `ask` mode; the default
+`allow` mode runs them without a prompt (kill switch / spoken "stop" / `ask_user` still apply).
 
 *Browser (CDP, §0 update):* `browser_tabs`, `browser_open(url)`, `browser_switch_tab(index)`,
 `browser_read` (numbered elements + text — read-only), `browser_click(index)`, `browser_type(index,text)`,
@@ -739,9 +812,12 @@ Transitions via hotkey, tray, and voice. Push-to-talk in v1; continuous listenin
 
 - **Global KILL hotkey** (e.g. `Ctrl+Alt+.`) — instantly aborts queued/in-flight actions and
   the loop. Checked before every action. Always active.
-- **Destructive actions always confirm** (delete, overwrite, send/publish, purchase,
+- **Destructive actions confirm in `ask` mode** (delete, overwrite, send/publish, purchase,
   `git push`, shell `rm`, configurable denylist) — via **visual button + spoken prompt**.
-  **Never voice-only** for destructive actions (a misheard "yes" is the nightmare case).
+  **Never voice-only** for destructive actions (a misheard "yes" is the nightmare case). *(**Permission
+  mode**, §0 2026-07-06: the shipped default is `allow` — destructive actions run without a prompt, with
+  the kill switch, spoken "stop", and `ask_user` as the brakes; `ask` mode restores this per-action
+  confirm.)*
 - **Shadow/preview period:** each action is previewed (0.5–1s, cancelable) with the action in
   plain text before executing, until the user trusts autonomy.
 - **Action log:** every action + result persisted (sqlite) for review.
@@ -940,7 +1016,9 @@ The agent can click/type/run on the user's machine, so consent is a first-class 
   card **+ confirm-on-enable** dialog. **Shadow/preview** shows each action in plain text (cancelable)
   before it runs.
 - **Destructive actions confirm with a visual button *and* a spoken prompt — never voice-only** (a
-  misheard "yes" is the nightmare case). The confirm modal (`#confirm`) shows a mono-uppercase
+  misheard "yes" is the nightmare case). *(In `ask` mode; the default **Permissions = `allow`** runs
+  destructive actions without a prompt — §0 2026-07-06. Settings → System → Permissions.)* The confirm
+  modal (`#confirm`) shows a mono-uppercase
   `#confirm-title` ("Confirm action" / "⚠ Dangerous action" in red for `m.danger`), a `#confirm-hint`
   voice-hint pill ("🎙 You can answer by voice — say yes or no.") shown only while `listening`, and
   Deny / Allow buttons (not "OK/Cancel"). **With the open mic,** the spoken prompt CAN be answered by
@@ -1018,6 +1096,11 @@ paraphrase-robust recall (`search_turns` ranked); **injects lessons at action ti
 that summarizes idle sessions and synthesizes an editable user profile (`mem_kv`). Task-loop reliability
 guards (repeat-action block, `FAIL_BUDGET` stuck-bail, enforced post-condition verify, recitation, honest
 `MAX_ROUNDS`) live in `brain/loop.py`. Consistency is measured by `scripts/passk.py` (pass^k harness).
+**Daily maintenance & pruning (§0 2026-07-06):** `mind.daily_maintenance` (once/24h inside the `dream`
+cadence, gated by `mem_kv['last_daily_maintenance']`) re-synthesizes the profile from CURRENT facts and
+calls `store.prune_memory(config.MEM_PRUNE_DAYS)` — memory is no longer purely append-forever: facts
+superseded > 30 days ago and never-hit lessons older than that are deleted (`0` disables). The reflector
+is **guard-immune**: outcomes marked `BLOCKED-BY-SAFETY-GUARD` never become a workaround lesson.
 
 ## 13. Hermes integration (optional brain — prototype, 2026-07-05)
 
@@ -1051,8 +1134,9 @@ core/mcp_actuators.py ◀── MCP tools (mcp_projectxy_*) ── Hermes  (our 
   press_keys, type_text, click_element). Enabled by `PROJECTXY_HERMES_ACTUATORS=1`, handed to Hermes in
   `session/new`'s `mcpServers` (`config.HERMES_MCP_SERVERS`), spawned with the repo on `sys.path`.
 - **Approvals (§9 reused):** Hermes `session/request_permission` → `HermesBrain._handle_permission` →
-  `app.request_confirm` (visual + spoken). Safe actions auto-run; edits / dangerous commands prompt.
-  `PROJECTXY_HERMES_AUTO_APPROVE=1` bypasses (hands-off testing).
+  `app.request_confirm` (visual + spoken). Safe actions auto-run; edits / dangerous commands prompt —
+  **but auto-approved when the app-wide `permission_mode == "allow"` (the default) OR
+  `PROJECTXY_HERMES_AUTO_APPROVE=1`** (§0 2026-07-06). Prompting is the `ask`-mode behavior.
 - **Toggle / config:** `hermes_mode` (`ui_prefs.hermes`, WS `set_hermes`, panel checkbox, env
   `PROJECTXY_HERMES`); `_active_brain()` routes. `HERMES_ACP_CMD` (default native venv `hermes.exe`),
   `HERMES_ACP_CWD` (default home). In Hermes mode ProjectXY's own memory/skills learning loop is skipped

@@ -171,6 +171,20 @@ def looks_incomplete(text: str) -> bool:
     return words[-1] in _CONTINUATION_WORDS
 
 
+def _echoes_prompt(text: str) -> bool:
+    """Whisper's other near-silence failure (beyond repeat loops): it 'transcribes' the
+    initial_prompt back out ("The following is clear speech from an Indian speaker …" became
+    a real LLM turn and junk memory lessons). Any 5-word shingle of the transcript appearing
+    in the decode prompt = echo, not speech — no real utterance quotes the prompt."""
+    def norm(s: str) -> list[str]:
+        return "".join(c for c in s.lower() if c.isalnum() or c.isspace()).split()
+    t = norm(text)
+    if len(t) < 5:
+        return False
+    p = " ".join(norm(_effective_prompt()))
+    return any(" ".join(t[i:i + 5]) in p for i in range(len(t) - 4))
+
+
 def transcribe(samples) -> str:
     """`samples`: 1-D float32 numpy @ SAMPLE_RATE. Returns transcript text (faster-whisper)."""
     if samples is None or len(samples) == 0:
@@ -192,6 +206,10 @@ def transcribe(samples) -> str:
         # ("I don't know what's up" x14). Low unique-word ratio => garbage.
         words = text.split()
         if len(words) >= 8 and len(set(w.lower() for w in words)) / len(words) < 0.4:
+            config.dlog(f"[stt] rejected repeat-loop hallucination: {text[:60]!r}")
+            return ""
+        if _echoes_prompt(text):
+            config.dlog(f"[stt] rejected prompt-echo hallucination: {text[:60]!r}")
             return ""
         return text
     except Exception as e:

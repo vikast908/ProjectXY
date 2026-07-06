@@ -12,3 +12,8 @@ Use `run_shell` (Windows cmd) for file/folder work — it's deterministic. Recip
 Rules: quote EVERY path (spaces). Anything destructive — delete (`del` / `rmdir`), overwriting an
 existing file, or a move that clobbers one — `ask_user` FIRST, then run. Read the real result back
 (paths found, done/failed); if a search finds nothing, say so — never invent a path.
+
+Local files live on the DISK, not in any browser: even if a browser window is open or focused,
+file work is ALWAYS `run_shell` — never a web/cloud file manager (Drive/OneDrive), never
+browser_* tools, and never a detour like opening a URL "to check". Verify with the same shell
+(`if exist "<path>" (echo EXISTS) else (echo NOT_FOUND)`), not with a screenshot.

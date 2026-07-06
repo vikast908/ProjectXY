@@ -83,7 +83,15 @@ class Brain:
                          "browser_read / browser_click / browser_type — capture_screen only shows "
                          "the browser's frame, not the page content.")
                 if getattr(app, "_last_turn_used_browser", False):
-                    app._browser_active_turn = True
+                    # Continuation steer (item 12) — NOT a hard lock. Hard-locking here made an
+                    # unrelated follow-up turn (a plain file delete) inherit the browser context
+                    # and lose even run_shell (e2e 2026-07-06 turn 125: stuck-bail at round 0).
+                    # The hard lock arms only when a mutating browser tool actually runs THIS
+                    # turn (tools._dispatch_browser); keystroke-leak protection is independent —
+                    # _DESKTOP_INPUT stays blocked while a browser is foreground (tools._dispatch).
+                    steer += (" Your previous turn drove the browser: if this request continues "
+                              "that web task, stay with browser_* tools. If it is a NEW desktop "
+                              "or file task, use the right desktop tool (e.g. run_shell) directly.")
             # Media control was demonstrably a case where the budget model ignored the matched
             # skill and wandered through capture_screen/browser_* (a separate automation Chrome)
             # instead of pressing one media key. Raise the salience with a per-round steer.
@@ -177,13 +185,19 @@ class Brain:
                     fail_count += 1
                     app._turn_failed_sigs.add(sig)     # never repeat this exact failed call
                 if tc.name in _VERIFY_TOOLS:
-                    mutated_unverified = False          # observed the world → verified
+                    if ok:
+                        mutated_unverified = False      # a SUCCESSFUL observation → verified
+                    # (a failed/blocked read proved nothing — the verify debt stands)
                     if sig == last_observe_sig:         # same look as last time, nothing done between
                         observe_streak += 1
                     else:
                         observe_streak, last_observe_sig = 1, sig
                 else:
-                    if tc.name in _MUTATING_TOOLS:
+                    if tc.name in _MUTATING_TOOLS and not out["text"].startswith(
+                            ("[blocked", "[DENIED", "[you already tried")):
+                        # Guard-blocked / denied / repeat-blocked calls never executed, so they
+                        # don't change the world and must not create a verify debt (that debt made
+                        # the loop demand verification of an action that never happened).
                         mutated_unverified = True        # changed the world → owe a verification
                     observe_streak, last_observe_sig = 0, None  # any other tool breaks the look-loop
                 app._turn_outcomes.append({"tool": tc.name, "ok": ok, "result": out["text"]})

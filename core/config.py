@@ -87,7 +87,11 @@ DESTRUCTIVE_MARKERS = [
     "rm ", "del ", "rmdir", "format ", "drop table", "git push", "git reset --hard",
     "shutdown", "reg delete", "mkfs", "> /dev/", "sudo ",
 ]
-DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
+DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm (in "ask" mode)
+# Permission mode for destructive actions (Settings → Permissions, WS set_permissions, persisted).
+# "allow" = always allow: no confirm prompts for destructive actions (kill switch, spoken "stop",
+#           and the ask_user tool still work). "ask" = confirm each destructive action (design §9).
+PERMISSION_MODE = os.environ.get("PROJECTXY_PERMISSIONS", "allow").lower()
 
 # --- audio: speech-to-text (faster-whisper; design §7) ---
 # Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
@@ -183,6 +187,10 @@ MEM_INJECT_LESSONS = 6       # top lessons injected into a turn's context
 # Periodic background consolidation ("dreaming"): summarize idle sessions + re-synthesize
 # the user profile. 0 disables. Kept long so it's cheap and never competes with a turn.
 MEM_DREAM_MINUTES = int(os.environ.get("PROJECTXY_MEM_DREAM_MIN", "20"))
+# Daily memory maintenance (runs inside the dream loop, gated to once per 24h via mem_kv):
+# re-synthesize the profile from current facts + prune superseded facts and never-hit
+# lessons older than this many days. 0 disables the pruning half.
+MEM_PRUNE_DAYS = int(os.environ.get("PROJECTXY_MEM_PRUNE_DAYS", "30"))
 
 # --- Hermes brain (prototype: drive Hermes Agent over ACP instead of the local loop) ---
 # ProjectXY becomes a thin voice/overlay client; Hermes owns model+tools+memory+skills.
