@@ -41,7 +41,7 @@ scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 
 > supervisor + `.maintenance` marker, single-instance guard, ready signal — FR-24/25/26). **2026-07-06:**
 > optional **Langfuse tracing + LLM-as-judge evaluations** (Helpfulness / Answer Relevance / custom Voice
 > Conciseness / Toxicity on every final answer, both brains), speech simplified to **Whisper + Kokoro
-> only** (Parakeet/Chatterbox removed — GPU hangs), **spoken "stop"** aborts a running task, activity
+> only** (alternative engines removed — GPU hangs), **spoken "stop"** aborts a running task, activity
 > pills resolve to ✓/✗. Next: land Hermes branch / Gmail email skill (`roadmap.md`).
 
 ## Quick start

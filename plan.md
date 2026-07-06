@@ -145,8 +145,8 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
   — route turns to a local Hermes Agent over ACP; our Windows actuators exposed via MCP; approvals via
   the §9 confirm; voice/effects still apply. Latency, actuators, and approvals de-risked. (design §13)
 - **P3.11 Pluggable speech engines + voice cloning** ❌ *(shipped 2026-07-05, **removed 2026-07-06** —
-  FR-21/FR-22 dropped)* — Parakeet (STT) / Chatterbox (TTS) + voice cloning were reverted: the isolated
-  GPU engine-workers hung and hogged the GPU. STT is now **faster-whisper only** (GPU large-v3-turbo via
+  FR-21/FR-22 dropped)* — the alternative STT/TTS engines + voice cloning were reverted: their isolated
+  GPU workers hung and hogged the GPU. STT is now **faster-whisper only** (GPU large-v3-turbo via
   CTranslate2 / CPU distil-small.en); TTS is **Kokoro only**. (design §0 2026-07-06)
 - **P3.12 Orb overhaul + ops** ✅ *(shipped 2026-07-05 — FR-23)* — 14 switchable orbs (added hologram/
   nova/hud/singularity, fixed molten; the weak ones removed after **offline GL preview**); user orb color

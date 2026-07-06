@@ -110,12 +110,12 @@ declined for now to stay local-first.
 
 ## Pluggable speech engines + voice cloning — ❌ REMOVED 2026-07-06 (was FR-21/FR-22; design §0)
 
-Shipped 2026-07-05, **reverted 2026-07-06**: Parakeet (STT) and Chatterbox (TTS) + voice cloning ran in
+Shipped 2026-07-05, **reverted 2026-07-06**: the alternative STT/TTS engines + voice cloning ran in
 isolated GPU worker venvs that **hung and hogged the GPU** (orphaned workers kept a device pinned). Now
 **STT = faster-whisper only** (device-selectable: GPU large-v3-turbo via CTranslate2 / CPU distil-small.en)
-and **TTS = Kokoro only** (voice/accent/speed/effect still configurable). Voice cloning is gone with
-Chatterbox. **Deferred (still open):** Hindi/other-language TTS (Kokoro has Hindi voices — wire a language
-route).
+and **TTS = Kokoro only** (voice/accent/speed/effect still configurable). Voice cloning went with the
+removed TTS engine. **Deferred (still open):** Hindi/other-language TTS (Kokoro has Hindi voices — wire a
+language route).
 
 ## Near-term
 

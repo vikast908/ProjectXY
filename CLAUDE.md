@@ -112,11 +112,11 @@ which is why Hermes turns are wrapped in the same span.
   barge-in** (`BARGE_IN`) keeps the mic open while speaking and interrupts only on speech above the echo
   floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS`. All flag-guarded → degrade to the prior energy-VAD path.
   Mic-side behaviour needs LIVE tuning (can't be validated headlessly); flags above are the knobs.
-- **STT = faster-whisper only; TTS = Kokoro only.** Parakeet (STT), Chatterbox (TTS) and voice
-  cloning were **removed 2026-07-06** — the isolated GPU engine-workers hung and hogged the GPU
-  (design.md §0). There is no engine selector, no `STT_ENGINE`/`TTS_ENGINE`/`TTS_CLONE_*`, no worker
-  venvs. STT is device-selectable (Settings → Speech recognition: GPU `large-v3-turbo` / CPU
-  `distil-small.en`); TTS voice/accent/speed/effect stay configurable (below).
+- **STT = faster-whisper only; TTS = Kokoro only.** The briefly-shipped alternative speech engines
+  + voice cloning were **removed 2026-07-06** — their isolated GPU workers hung and hogged the GPU
+  (design.md §0). There is no engine selector, no engine/clone config keys, no worker venvs. STT is
+  device-selectable (Settings → Speech recognition: GPU `large-v3-turbo` / CPU `distil-small.en`);
+  TTS voice/accent/speed/effect stay configurable (below). Don't re-add subprocess GPU engines.
 - **Orbs: never author shaders blind.** 14 designs in `overlay/renderer/orb.js`; `ui_prefs.orb_color`
   (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER it first (a moderngl
   standalone context → PNG, then look) — shipping shaders unseen produced junk once. Keep them seam-free

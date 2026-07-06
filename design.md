@@ -172,8 +172,8 @@ jobs: glanceable trust > read conversation > quick actions > confirms > sessions
 
 - **Settings is a full page, not a drawer** (`.page` overlay replacing the chat area; `#settings`
   with `class="page"`; `#settingsclose` / Esc closes). Six grouped `.card` elements in a responsive
-  `repeat(auto-fit,minmax(340px,1fr))` grid: **Listening** (attention, barge-in, STT engine/device)
-  · **Voice** (TTS engine, clones, voice/speed/effect) · **Brain** (model, vision model, effort,
+  `repeat(auto-fit,minmax(340px,1fr))` grid: **Listening** (attention, barge-in, STT device)
+  · **Voice** (voice/speed/effect) · **Brain** (model, vision model, effort,
   Hermes) · **Actions & safety** (shadow, desktop-control risky toggle) · **Orb** (design, color)
   · **System** (OCR, health pills, power, hotkey hints). Same applies to **Memory**, which is also a
   full page (`#memory`, `class="page"`). `showPage(id)` in `app.js` manages both — one open at a
@@ -196,9 +196,6 @@ jobs: glanceable trust > read conversation > quick actions > confirms > sessions
 - **Confirm modal upgrades**: `#confirm-title` (mono uppercase, "Confirm action" / "⚠ Dangerous
   action" in red for `m.danger`; `.confirm.danger` class); `#confirm-hint` (voice-hint pill, shown
   only while `listening`): "🎙 You can answer by voice — say yes or no."
-- **Voice-clone Browse… button**: hidden `<input id="clonefile" type="file">` + `#clonebrowse` click
-  triggers it; `overlay.getFilePath` (`webUtils.getPathForFile` in `preload.js`, file.path fallback)
-  gives the real filesystem path; `clonename` auto-fills from the filename sans extension.
 - **Verification:** all states (base/chat/settings/memory/confirm/heard/wide) were screenshot-verified
   headlessly via Playwright + a stubbed `window.overlay` preload against the live core — the panel
   equivalent of the orb "never author visuals blind" rule. The `hidden`-attribute bug
@@ -416,28 +413,6 @@ English. Now (`core/audio/stt.py`, `config.STT_*`):
   speaking (old behavior). All of it is flag-guarded and degrades to the prior proven path.
 - Settings: **Speech recognition** device select + **"Let me talk over the assistant"** toggle; persisted.
 
-### Update — 2026-07-05 (pluggable speech engines: Parakeet STT + Chatterbox TTS)
-
-Speech is now **engine-pluggable**, so the best model for each job can be swapped in Settings:
-- **STT:** `parakeet` (NVIDIA Parakeet TDT 0.6B — ~14% WER on Indian English vs Whisper's ~20%) **|**
-  `whisper` (faster-whisper, now **large-v3-turbo** on GPU). `config.STT_ENGINE`; default **parakeet**.
-- **TTS:** `chatterbox` (Resemble Chatterbox — most natural, **voice cloning** via a ~10s reference wav)
-  **|** `kokoro` (fast default). `config.TTS_ENGINE` + `TTS_CLONE_REF`; default **chatterbox**.
-- **Isolation (the key design point):** Chatterbox pins `numpy 1.26 / torch 2.6 / transformers 5.2` — it
-  would **break the core env** (numpy 2.x, torch 2.12, Kokoro, the numpy VAD/effects). Parakeet runs via
-  **`onnx-asr`** (ONNX/onnxruntime — **not** NeMo, which hard-crashes on Windows) and is isolated too to
-  keep the core's onnxruntime/deps clean. So each runs in its **own venv as a stdio subprocess worker**: `core/audio/
-  worker.py` (generic client) + `chatterbox_client.py`/`parakeet_client.py` (core side) drive
-  `scripts/chatterbox_worker.py`/`parakeet_worker.py` (inside the isolated venv). Venvs live **outside
-  OneDrive** (`%LOCALAPPDATA%\ProjectXY\venvs\…`), built by `scripts/setup_{chatterbox,parakeet}.ps1`.
-- **Graceful fallback:** a client's `available()` is False until its venv exists, so STT resolves
-  parakeet→whisper and TTS resolves chatterbox→kokoro (per-sentence for TTS) — the app never breaks, and
-  the panel shows "not installed, using Whisper/Kokoro". Dispatch is transparent to callers; `tts` carries
-  a per-sentence sample rate so a 24kHz Chatterbox clip and a Kokoro clip play correctly.
-- Settings: **Recognition engine** + **Voice engine** selectors, a **Clone voice** path field, and
-  install-status hints; WS `set_stt_engine`/`set_tts_engine`/`set_clone_ref`; persisted; workers warmed
-  off-loop on change.
-
 ### Update — 2026-07-05 (production-feel hardening: attention gate, earcons, spoken errors, supervisor)
 
 A production-readiness audit of `data/trace.jsonl` found: 11% of answers were literally "..."
@@ -489,7 +464,7 @@ word-boundary matching).
   Flag `config.DUCK_OTHERS` (`PROJECTXY_DUCK`, default on). Hooked in `_speaking_monitor`.
 - **Ops hardening**: single-instance guard (second core exits loudly on the 8765 bind instead of
   crashing half-up); atomic config writes (`config.save_json` temp+`os.replace` for
-  `ui_prefs.json`/`cloned_voices.json`); `projectxy.log` rotates at 20MB keeping `.1` (`config.dlog`);
+  `ui_prefs.json`); `projectxy.log` rotates at 20MB keeping `.1` (`config.dlog`);
   **NEW `scripts/supervisor.ps1`** — TCP health-checks port 8765 every 20s, 2 consecutive failures
   → relaunches core + overlay, logs to `data/supervisor.log`; `install_autostart.ps1` now registers
   the supervisor at logon (unlimited `ExecutionTimeLimit`). A `data/.maintenance` marker makes
@@ -504,35 +479,11 @@ word-boundary matching).
 - **`skills/help.md`** (new): curated "what can you do" answer; triggers verified against
   `skills.match`; honest limits included.
 
-### Update — 2026-07-05 (voice cloning + auto-cleanup, engine hardening, orb overhaul, ops script)
+### Update — 2026-07-05 (orb overhaul, ops script, TTS Unicode fix)
 
-**Voice cloning as named voices** (`core/main.py` clone registry + `core/audio/chatterbox_client.py`).
-- **Named clones**: `data/cloned_voices.json` = `[{name, ref}]`. Panel: a **Cloned voice** dropdown
-  (Built-in + saved clones) with **Add** (name + path) and **✕ remove**; WS `add_clone_voice` /
-  `remove_clone_voice` / `set_clone_ref`. Selecting a clone sets `config.TTS_CLONE_REF` and forces
-  `TTS_ENGINE=chatterbox` (cloning is Chatterbox-only). Validated end-to-end.
-- **Any format**: a reference `.wav/.m4a/.mp3/…` is decoded to 24k mono via bundled **imageio-ffmpeg**.
-- **Auto-cleanup before cloning** (`config.TTS_CLONE_CLEAN`, default on): Chatterbox mimics the room,
-  so every reference is **dereverbed (nara_wpe WPE) + denoised (noisereduce) + high-passed + silence-
-  trimmed (~18s) + normalized** before use, cached by (path, mtime). Measured on a real echoey clip:
-  **noise-floor −75%**, ~3.9s one-time. New deps: `noisereduce`, `nara_wpe` (scipy), `imageio-ffmpeg`.
-- **Non-Latin speech**: `tts.speak()`'s "has a word?" guard is now Unicode (`\w`) — a Hindi/Devanagari
-  reply is no longer silently dropped. (Chatterbox/Kokoro are still English-oriented; true Hindi TTS is
-  a future Kokoro-Hindi-voice add.)
-
-**Engine-worker hardening** (`core/audio/worker.py`, `scripts/*_worker.py`) — from a code review + live bugs:
-- **Barge-in never pins the mic**: `Worker.request()` waits for the response WITHOUT holding the lock, so
-  `stop()` can kill a long/hung synth mid-wait → `busy()` clears → the mic ungates. Chatterbox synth
-  timeout 120→45s.
-- **No permanent disable**: a failed worker spawn now cooldown-retries (30s) instead of disabling the
-  engine for the session; `stop()`/engine-toggle resets it.
-- **GPU-orphan fix (the "stopped listening" crash)**: orphaned workers piled up across restarts and
-  exhausted the 8GB GPU → Chatterbox synth hung → mic gated. Each worker now runs a **parent-PID
-  watchdog** (`PROJECTXY_PARENT_PID`) that self-exits when the core dies (even a force-kill mid-synth), so
-  workers never orphan; `_get()` is locked against double-spawn; `_play_loop` clears the busy flags on any
-  crash. (The remaining "2 workers" is the benign venv-redirector stub, one real worker.)
-- **Parakeet via `onnx-asr`, NOT NeMo** — NeMo hard-crashes on Windows (exit 5, native); onnx-asr runs
-  the same TDT model over ONNX/onnxruntime with no NeMo/torch (`onnx-asr[cpu]` + `huggingface_hub`).
+- **Non-Latin speech**: `tts.speak()`'s "has a word?" guard is Unicode (`\w`) — a Hindi/Devanagari
+  reply is no longer silently dropped. (Kokoro is still English-oriented; true Hindi TTS is a future
+  Kokoro-Hindi-voice add.)
 
 **Orb overhaul** (`overlay/renderer/orb.js`, verified with an offline GL renderer — `scripts/orbshot`-style
 moderngl → PNG, so shaders are judged on-screen not blind):
@@ -590,23 +541,20 @@ at `.claude/skills/langfuse/`). **Off unless keys are set** — same optional-fe
   content) + a distinct `memory_error: empty content (finish_reason=…)` trace event so starvation can never
   be silent. resume.md lesson 53.
 
-### Update — 2026-07-06 (removed Parakeet + Chatterbox — Whisper/Kokoro only)
+### Update — 2026-07-06 (speech stack simplified — Whisper STT + Kokoro TTS only)
 
-**Reverted the pluggable speech engines.** The isolated GPU engine-workers (Chatterbox TTS, and to a
-lesser extent Parakeet STT) **hung and pinned the GPU** — on a restart two orphaned `*_worker.py`
-processes were still holding the GPU. Removed them entirely. **STT is now faster-whisper only**
-(device-selectable: GPU `large-v3-turbo` / CPU `distil-small.en`); **TTS is Kokoro only** (voice /
-accent / speed / effect still configurable, §7). **Voice cloning is gone** (it was Chatterbox-only).
+**Removed the briefly-shipped third-party speech engines and their voice-cloning feature** (added
+2026-07-05; FR-21/FR-22 dropped): their isolated GPU worker subprocesses **hung and pinned the GPU** —
+on a restart two orphaned worker processes were still holding a CUDA device. **STT is now faster-whisper
+only** (device-selectable: GPU `large-v3-turbo` / CPU `distil-small.en`); **TTS is Kokoro only** (voice /
+accent / speed / effect still configurable, §7).
 
-Deleted: `core/audio/{parakeet_client,chatterbox_client,worker}.py`, `scripts/{parakeet_worker,
-chatterbox_worker,setup_parakeet,setup_chatterbox}.*`. Removed from code: `config.STT_ENGINE`/
-`TTS_ENGINE`/`PARAKEET_*`/`CHATTERBOX_*`/`TTS_CLONE_*` + engine-venv paths; the Parakeet dispatch in
-`stt.py` and the Chatterbox path + `_synth_chatterbox` in `tts.py`; the `set_stt_engine`/`set_tts_engine`/
-`set_clone_ref`/`add_clone_voice`/`remove_clone_voice` WS handlers, `_warm_engines_bg`, `cloned_voices`
-load/save, and the engine/clone fields in the config+caps messages. Removed from the overlay: the
-Recognition-engine + Voice-engine selectors and the entire voice-clone add/select/remove UI. Dropped the
-now-dead clone-cleaning deps (`imageio-ffmpeg`, `noisereduce`, `nara_wpe`). **Supersedes the 2026-07-05
-"pluggable speech engines" and "voice cloning" entries above (FR-21/FR-22).**
+Deleted the engine client/worker modules (`core/audio/`) and their worker + setup scripts (`scripts/`).
+Removed from code: the engine/clone config keys and worker-venv paths; the engine dispatch in
+`stt.py`/`tts.py`; the engine + voice-clone WS handlers, background engine warm, and saved-voices
+registry in `main.py`; and the engine/clone fields in the config+caps messages. Removed from the
+overlay: the engine selectors and the entire voice-clone add/select/remove UI. Dropped the now-dead
+audio-cleanup deps (`imageio-ffmpeg`, `noisereduce`, `nara_wpe`).
 
 ### Update — 2026-07-06 (spoken "stop", activity-pill end states, LLM-as-judge evaluations)
 
