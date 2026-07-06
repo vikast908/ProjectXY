@@ -15,7 +15,10 @@ from core import config
 
 
 def make_client():
-    from openai import OpenAI
+    # telemetry hands back the Langfuse OpenAI drop-in when tracing is on (auto-captures
+    # model/tokens/latency), else the plain SDK — either way it's the OpenAI client API.
+    from core import telemetry
+    OpenAI = telemetry.openai_class()
     return OpenAI(
         base_url=config.OPENROUTER_BASE_URL,
         api_key=config.OPENROUTER_API_KEY,
@@ -105,6 +108,14 @@ def _stream_round_once(
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
+
+    # With Langfuse tracing on, ask OpenRouter to emit a final usage chunk (empty choices,
+    # already skipped by the loop below) so the drop-in can record token counts → cost, and
+    # give the generation a descriptive name. Gated so the untraced path is unchanged.
+    from core import telemetry
+    if telemetry.enabled():
+        kwargs["stream_options"] = {"include_usage": True}
+        kwargs["name"] = "brain-round"
 
     stream = client.chat.completions.create(**kwargs)
 

@@ -83,7 +83,9 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
   **acknowledge input instantly** to mask round-trip latency.
 - **NFR-Privacy:** Voice stays **local** (STT + TTS). **Screen content (screenshots/text) goes
   to OpenRouter/DeepSeek** when perception runs — user must be able to see when mic/screen is
-  active. Run on a **personal machine**, not a work-managed device.
+  active. Run on a **personal machine**, not a work-managed device. **If optional Langfuse tracing
+  is enabled** (off by default; see NFR-Observability), transcripts + screen descriptions are also
+  sent to the configured Langfuse instance — a deliberate opt-in, gated on the user's own keys.
 - **NFR-Safety:** Autonomy is bounded — kill hotkey (always), destructive-action confirmation,
   a shadow/preview period before trusting full autonomy, and a full action log.
 - **NFR-Cost:** Model is cheap ($0.09/$0.18 per 1M; caching cuts 60–80%), but **image tokens
@@ -91,6 +93,11 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
 - **NFR-Reliability:** Screen perception must **degrade gracefully** — if the model turns out
   text-only, the accessibility-tree/OCR path keeps screen-awareness working.
 - **NFR-Platform:** Windows 11; a **GPU is recommended** for acceptable local STT/TTS latency.
+- **NFR-Observability:** LLM behaviour must be inspectable after the fact. `data/trace.jsonl`
+  (local, always on) is the primary record; **optional Langfuse tracing** (off by default, opt-in
+  via keys — `design.md` §0 2026-07-06) adds cloud dashboards for cost/latency/token trends and
+  grouped sessions. Tracing must **degrade to a no-op** when disabled and **never gate startup or
+  break a turn** if the tracing backend is unreachable.
 
 ## 7. Acceptance criteria (per phase)
 

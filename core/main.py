@@ -835,6 +835,11 @@ class App:
         except Exception:
             pass
         try:
+            from core import telemetry   # flush buffered Langfuse traces before we exit
+            await asyncio.wait_for(asyncio.to_thread(telemetry.shutdown), timeout=5)
+        except Exception:
+            pass
+        try:
             await self.emit({"type": "state", "state": "off"})
         except Exception:
             pass
@@ -1151,11 +1156,15 @@ class App:
         def warm_ocr():
             from core.perception import ocr
             ocr._get_engine()      # RapidOCR init is 1-2s; pay it here, not on first capture
+        def warm_telemetry():
+            from core import telemetry
+            telemetry.init()       # pay the Langfuse/OpenTelemetry import off-loop, post-bind
         await asyncio.gather(
             asyncio.to_thread(mic.prewarm),
             asyncio.to_thread(warm_ocr),
             asyncio.to_thread(warm_stt),
             asyncio.to_thread(tts.warm),
+            asyncio.to_thread(warm_telemetry),
             return_exceptions=True,
         )
         # Probes are cached now (warm imported the heavy modules), so this is non-blocking.

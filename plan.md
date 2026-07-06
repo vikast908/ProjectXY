@@ -33,6 +33,7 @@ This is the execution roadmap. It assumes `prd.md` and `design.md` have been rea
 - `websockets` — IPC server
 - `keyboard` — global hotkeys (or handle in Electron)
 - stdlib `sqlite3` — storage
+- `langfuse` *(optional)* — LLM tracing/observability; off unless keys are set (`core/telemetry.py`, design §0 2026-07-06)
 
 **Electron overlay** (`overlay/package.json`): `electron`. Transparent, `alwaysOnTop`,
 frameless, `setIgnoreMouseEvents(true,{forward:true})`; tray + `globalShortcut`.
@@ -45,10 +46,10 @@ frameless, `setIgnoreMouseEvents(true,{forward:true})`; tray + `globalShortcut`.
 ProjectXY/
   prd.md  design.md  plan.md  README.md
   requirements.txt
-  .env.example              # OPENROUTER_API_KEY + optional PROJECTXY_* overrides
+  .env.example              # OPENROUTER_API_KEY + optional PROJECTXY_*/LANGFUSE_* overrides
   core/                     # Python service
     main.py                 # entry: state machine + WebSocket server + turn orchestration
-    config.py  trace.py  state.py
+    config.py  trace.py  state.py  telemetry.py   # telemetry.py = optional Langfuse tracing (design §0)
     mcp_actuators.py        # MCP stdio server exposing our Windows actuators (Hermes mode)
     audio/      { mic.py, stt.py, tts.py, effects.py, wakeword.py }        # vad.py removed
     brain/      { client.py, loop.py, tools.py, prompts.py, skills.py, vision.py, hermes_acp.py }

@@ -18,6 +18,8 @@ from core.perception import uia
 MAX_ROUNDS = 12
 RECITE_AFTER = 4        # from this round on, re-state the goal each round (Manus recitation)
 FAIL_BUDGET = 4         # give up honestly after this many failed actions in a turn (don't grind to MAX_ROUNDS)
+REDUNDANT_OBSERVE_CAP = 3  # consecutive identical look-only calls (capture_screen/browser_read) with no
+                           # action between → stop grinding (the 12x-capture_screen loop seen in the trace)
 
 # For enforced post-condition verification: which tools change the world vs. observe it.
 _VERIFY_TOOLS = {"capture_screen", "browser_read"}
@@ -29,9 +31,26 @@ _MUTATING_TOOLS = {"click_element", "click_target", "click_at", "type_text", "pr
 class Brain:
     def __init__(self, app):
         self.app = app
-        self.client = make_client()
+        # Lazy: the OpenAI client is built on the first turn, not here. __init__ runs
+        # BEFORE the WS port binds; when tracing is on make_client() pulls in the Langfuse
+        # drop-in (OpenTelemetry), and a heavy pre-bind import would delay the bind.
+        self.client = None
 
     async def run_turn(self, user_text: str) -> str:
+        """Wrap the turn in one Langfuse trace (no-op when tracing is off): the streamed
+        rounds and any tool-time vision calls nest under it via contextvar propagation, and
+        the trace carries the user's message in + final answer out, grouped by session."""
+        from core import telemetry
+        if self.client is None:
+            self.client = make_client()
+        with telemetry.turn_span("brain-turn", user_text=user_text,
+                                 session_id=getattr(self.app, "session_id", None),
+                                 tags=["local-brain"]) as span:
+            answer = await self._run_turn(user_text)
+            telemetry.set_output(span, answer)
+            return answer
+
+    async def _run_turn(self, user_text: str) -> str:
         app = self.app
         app.history_add_user(user_text)
         app.active_skills = skills.match(user_text)          # inject task how-to for this turn
@@ -53,6 +72,7 @@ class Brain:
         # browser tools; and if the previous turn drove the browser, stay in browser context
         # from the start so desktop input can't leak into the page (the turn-11 bug).
         steer = ""
+        media_task = any(s.get("name") == "Media & volume" for s in (app.active_skills or []))
         if app.enable_actions:
             try:
                 fg_browser = uia.foreground_is_browser()
@@ -64,6 +84,17 @@ class Brain:
                          "the browser's frame, not the page content.")
                 if getattr(app, "_last_turn_used_browser", False):
                     app._browser_active_turn = True
+            # Media control was demonstrably a case where the budget model ignored the matched
+            # skill and wandered through capture_screen/browser_* (a separate automation Chrome)
+            # instead of pressing one media key. Raise the salience with a per-round steer.
+            if media_task:
+                steer = (steer + " " if steer else "") + (
+                    "This is a media-control request. If a video or song is already playing/on "
+                    "screen, control it with a MEDIA KEY (press_keys 'playpause' / 'volumeup' / "
+                    "'nexttrack') — media keys hit the foreground player directly. Your browser_* "
+                    "tools may drive a DIFFERENT automation browser, so do NOT use them (or "
+                    "capture_screen) to control what's already on screen; only use the browser to "
+                    "CHOOSE new content when nothing suitable is open.")
 
         tools = get_schemas(app.enable_actions)
         final_text = ""
@@ -71,6 +102,8 @@ class Brain:
         mutated_unverified = False # a world-changing action happened with no observation since
         forced_verify = False     # we've already forced one verify this turn (don't loop on it)
         fail_count = 0            # total failed actions this turn → early bail (item: anti-loop)
+        observe_streak = 0        # consecutive identical look-only calls with no action between them
+        last_observe_sig = None
 
         for i in range(MAX_ROUNDS):
             if app.kill_event.is_set():
@@ -145,8 +178,14 @@ class Brain:
                     app._turn_failed_sigs.add(sig)     # never repeat this exact failed call
                 if tc.name in _VERIFY_TOOLS:
                     mutated_unverified = False          # observed the world → verified
-                elif tc.name in _MUTATING_TOOLS:
-                    mutated_unverified = True           # changed the world → owe a verification
+                    if sig == last_observe_sig:         # same look as last time, nothing done between
+                        observe_streak += 1
+                    else:
+                        observe_streak, last_observe_sig = 1, sig
+                else:
+                    if tc.name in _MUTATING_TOOLS:
+                        mutated_unverified = True        # changed the world → owe a verification
+                    observe_streak, last_observe_sig = 0, None  # any other tool breaks the look-loop
                 app._turn_outcomes.append({"tool": tc.name, "ok": ok, "result": out["text"]})
                 app._turn_tools.append(tc.name)
                 # Inject a relevant past lesson right when acting with this tool (design §12).
@@ -159,17 +198,33 @@ class Brain:
                         app._turn_reminders.add(reminder)
                         trace.event("lesson_injected", tool=tc.name)
                         model_text = f"{model_text}\n\n[{reminder}]"
+                # Anti-loop: the model keeps re-observing the SAME view without acting (the
+                # 12x-capture_screen pathology in the trace). Tell it plainly to act; the
+                # post-loop bail below stops the turn once the streak hits the cap.
+                if observe_streak >= 2:
+                    trace.event("observe_loop", tool=tc.name, streak=observe_streak)
+                    model_text += (
+                        f"\n\n[You've observed this exact view {observe_streak} times with no action "
+                        "in between — it hasn't changed. Stop looking and take ONE concrete action now "
+                        "(for on-screen playback use a media key, e.g. press_keys 'playpause'; else "
+                        "click/type, or say what's blocking you). Do NOT capture_screen or browser_read "
+                        "again before acting.]")
                 app.history_add_tool_result(tc.id, model_text, out.get("image_b64"))
 
             app.prune_history()  # drop stale screenshots (design §4)
 
-            # Give up honestly instead of grinding to MAX_ROUNDS once clearly stuck.
-            if fail_count >= FAIL_BUDGET:
+            # Give up honestly instead of grinding to MAX_ROUNDS once clearly stuck — either from
+            # repeated failures or from re-observing the same view without ever acting.
+            if fail_count >= FAIL_BUDGET or observe_streak >= REDUNDANT_OBSERVE_CAP:
                 await app.finish_speaking()
-                trace.event("stuck_bail", fails=fail_count)
+                looping = observe_streak >= REDUNDANT_OBSERVE_CAP and fail_count < FAIL_BUDGET
+                trace.event("stuck_bail", fails=fail_count, observe_streak=observe_streak)
                 app._turn_outcomes.append({"tool": "-", "ok": False,
-                                           "result": "[stuck: too many failed actions this turn]"})
-                addendum = ("I'm stuck — that approach isn't working. Want to guide me, or should I "
+                    "result": ("[stuck: kept observing without acting]" if looping
+                               else "[stuck: too many failed actions this turn]")})
+                addendum = ("I keep looking without making progress — want to guide me, or should I "
+                            "try another way?" if looping else
+                            "I'm stuck — that approach isn't working. Want to guide me, or should I "
                             "try a different way?")
                 if not app.kill_event.is_set():
                     tts.speak(addendum)

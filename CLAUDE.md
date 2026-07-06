@@ -47,6 +47,22 @@ loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§
 tool calls, tool args + results incl. which click resolver won, timings, tracebacks). Read it with
 **`python scripts/showtrace.py [N|--errors]`**. `data/projectxy.log` is the human trace.
 
+**Langfuse tracing (optional cloud observability; `core/telemetry.py`, design §0 2026-07-06).** OFF
+unless `LANGFUSE_PUBLIC_KEY`+`LANGFUSE_SECRET_KEY` are set AND `langfuse` is installed (`PROJECTXY_
+TRACING=0` force-disables); no-op otherwise. When on, the **OpenAI drop-in** captures every brain/
+memory/vision LLM call as a *generation* (model, tokens→cost, latency); `Brain.run_turn` wraps each
+turn in a span so rounds + tool-time vision **nest** under one trace, grouped by the episodic session
+id, tagged `local-brain`; memory-loop calls are their own `memory-*` traces. Query it with the
+**langfuse skill** (`.claude/skills/langfuse/`) via `npx langfuse-cli` — it surfaces failures
+`trace.jsonl` can't (e.g. it caught reasoning tokens starving `_chat_json` to empty `content`; see
+below). Host resolves from `LANGFUSE_HOST` **or** `LANGFUSE_BASE_URL` (this repo's `.env` uses the
+**US** region). Hermes mode is NOT traced (external process, its own observability). Deps are additive
+(OpenTelemetry only — no numpy/torch change); import is off-loop in `_warm_all` so it never gates the
+WS bind, and `Brain.client` is lazy for the same reason. **When a reasoning-by-default model (deepseek
+v4) makes a `max_tokens`-capped JSON call, disable reasoning** (`extra_body={"reasoning":{"enabled":
+False}}`) — hidden reasoning can eat the whole cap and starve `content` to None (fixed in
+`mind._chat_json`; it now logs `memory_error: empty content` instead of failing silently).
+
 ## Changing behavior — prefer skills over code
 
 - **Actuator hierarchy** (bake into any task logic): browser CDP → shell / keyboard shortcuts → UIA
