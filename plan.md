@@ -112,7 +112,7 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 
 ### Phase 2 — Scoped desktop automation (supervised)
 - **P2.1 Action tools** — `click_element/click_at/type_text/press_keys/scroll/open_app/run_shell`. *Accept:* each tool works in isolation.
-- **P2.2 Permission layer** — kill-check before every action; **destructive→confirm** (visual+spoken); denylist. *Accept:* destructive action prompts and waits.
+- **P2.2 Permission layer** — kill-check before every action; **destructive→confirm** (visual+spoken); denylist. *Accept:* destructive action prompts and waits. *(As-built: confirm is the `ask` **permission mode**; the default `allow` runs destructive actions without a prompt — design §0 2026-07-06.)*
 - **P2.3 Shadow/preview mode** — preview each action (cancelable) + live action feed. *Accept:* actions preview before executing; feed narrates.
 - **P2.4 End-to-end task** — a scripted multi-step automation under supervision. *Accept:* completes; kill aborts mid-task.
 

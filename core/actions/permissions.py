@@ -14,7 +14,7 @@ import asyncio
 import json
 from typing import Callable
 
-from core import config
+from core import config, trace
 
 
 class KillSignal(Exception):
@@ -71,10 +71,16 @@ async def guarded(
     desc = describe(tool_name, args)
 
     if is_destructive(tool_name, args):
-        allowed = await app.request_confirm(desc, danger=True)
-        if not allowed:
-            app.memory.log_action(tool_name, json.dumps(args), "denied")
-            return f"[DENIED by user] {desc}"
+        # "allow" mode (Settings → Permissions, default): destructive actions run without a
+        # confirm prompt — the kill switch and spoken "stop" remain the brakes. "ask" mode
+        # keeps the design §9 per-action confirmation.
+        if getattr(app, "permission_mode", config.PERMISSION_MODE) == "ask":
+            allowed = await app.request_confirm(desc, danger=True)
+            if not allowed:
+                app.memory.log_action(tool_name, json.dumps(args), "denied")
+                return f"[DENIED by user] {desc}"
+        else:
+            trace.event("permission_auto_allow", tool=tool_name, desc=desc[:80])
     elif app.shadow_mode:
         proceed = await app.preview(desc)
         if not proceed:

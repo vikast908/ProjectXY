@@ -213,14 +213,15 @@ class HermesBrain:
 
     def _handle_permission(self, mid, params: dict) -> None:
         """Route Hermes's tool-approval request to ProjectXY's confirm dialog (visual +
-        spoken, design §9). HERMES_AUTO_APPROVE bypasses the prompt while watching."""
+        spoken, design §9). Auto-approved when the app-wide permission mode is "allow"
+        (Settings → Permissions, the default) or HERMES_AUTO_APPROVE is set."""
         import asyncio
         tc = params.get("toolCall") or {}
         desc = tc.get("title") or tc.get("kind") or "run an action"
         allow_id = next((o.get("optionId") for o in (params.get("options") or [])
                          if str(o.get("kind", "")).startswith("allow")), None)
         allowed = False
-        if config.HERMES_AUTO_APPROVE:
+        if config.HERMES_AUTO_APPROVE or getattr(self.app, "permission_mode", "ask") == "allow":
             allowed = True
         else:
             try:

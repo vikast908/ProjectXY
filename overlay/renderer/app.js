@@ -309,6 +309,12 @@ function fillConfig(m) {
   }
   if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
   if (m.attention) $('attention').value = m.attention;
+  // Destructive-action permissions (allow = never ask; ask = confirm each)
+  if (m.permissions) {
+    $('permmode').value = m.permissions;
+    $('permhint').textContent = m.permissions === 'ask'
+      ? '— will confirm risky actions' : '— acts without asking';
+  }
   // Orb color (auto = state-reactive default, else a fixed custom hue)
   if (m.orb_color !== undefined) {
     const auto = (m.orb_color === 'auto' || m.orb_color == null);
@@ -433,6 +439,7 @@ $('ttsvoice').onchange = () => send({ type: 'set_voice', value: $('ttsvoice').va
 $('ttsspeed').onchange = () => send({ type: 'set_speed', value: parseFloat($('ttsspeed').value) });
 $('ttseffect').onchange = () => send({ type: 'set_effect', value: $('ttseffect').value });
 $('ocrdevice').onchange = () => send({ type: 'set_ocr_device', value: $('ocrdevice').value });
+$('permmode').onchange = () => send({ type: 'set_permissions', value: $('permmode').value });
 $('sttdevice').onchange = () => send({ type: 'set_stt_device', value: $('sttdevice').value });
 $('bargein').onchange = () => send({ type: 'set_barge', on: $('bargein').checked });
 $('attention').onchange = () => send({ type: 'set_attention', value: $('attention').value });

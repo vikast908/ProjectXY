@@ -87,8 +87,10 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
   is enabled** (off by default; see NFR-Observability), transcripts + screen descriptions are also
   sent to the configured Langfuse instance — a deliberate opt-in, gated on the user's own keys.
 - **NFR-Safety:** Autonomy is bounded — kill hotkey (always), a spoken **"stop"/"cancel"** that aborts
-  a running task (2026-07-06), destructive-action confirmation, a shadow/preview period before trusting
-  full autonomy, and a full action log.
+  a running task (2026-07-06), destructive-action confirmation *(in `ask` **permission mode**; the
+  shipped default is `allow` — destructive actions run without a prompt, guarded by the kill switch,
+  spoken "stop", and `ask_user` — Settings → Permissions, design §0 2026-07-06)*, a shadow/preview
+  period before trusting full autonomy, and a full action log.
 - **NFR-Cost:** Model is cheap ($0.09/$0.18 per 1M; caching cuts 60–80%), but **image tokens
   and re-sent history compound** — perception is on-demand and history is pruned (see `design.md`).
 - **NFR-Reliability:** Screen perception must **degrade gracefully** — if the model turns out

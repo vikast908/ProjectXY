@@ -105,6 +105,10 @@ which is why Hermes turns are wrapped in the same span.
   back to `distil-small.en` then `base.en`. **beam=5 + temperature fallback + an Indian-English
   `initial_prompt`** for accent robustness; learned mishear terms via `append_terms`. Settings → Speech
   recognition; persisted. Change the model per device with `STT_MODEL_GPU`/`STT_MODEL_CPU`.
+  **Near-silence hallucination guards (both `config.dlog` the rejected text):** a repeat-loop reject
+  (≥8 words, <0.4 unique ratio) AND `stt._echoes_prompt()` — Whisper on near-silence "transcribes" the
+  `initial_prompt` back out, so any transcript sharing a **5-word shingle** with it is dropped (it had
+  become a real LLM turn + junk memory lessons).
 - **Endpointing/turn-taking (`core/audio/mic.py`):** neural **Silero VAD** (bundled with faster-whisper,
   onnxruntime, no new dep; `VAD_USE_SILERO`, energy fallback); base end-silence **800ms** (`VAD_SILENCE_MS`)
   so pauses don't cut you off; **semantic endpointing** holds+merges a turn that trails off on a
@@ -142,10 +146,22 @@ which is why Hermes turns are wrapped in the same span.
   window and can leak keystrokes into the wrong app (a post once landed in the terminal). This is now
   **enforced** in `tools._dispatch`: a browser task locks out desktop actuators (media keys exempt).
   `uia.foreground_is_browser()` detects a browser by **process name** (chrome/msedge/firefox/…), not
-  just window title; the loop **steers to browser tools at turn start** when a browser is foreground and
-  keeps the lock across a follow-up turn (`_last_turn_used_browser`). **Gotcha:** `browser_*` drives a
-  **separate automation Chrome** (`data/chrome-automation`), NOT necessarily the tab you're looking at —
-  to play/pause a video already on screen use a **media key** (`press_keys 'playpause'`), not browser nav.
+  just window title. **The HARD lock arms only when a MUTATING browser tool runs in the CURRENT turn**
+  (`tools._dispatch_browser`); the cross-turn `_last_turn_used_browser` case is now **steer-only** (the
+  model is told to stay in `browser_*` if the task continues, else use the right desktop tool) — a
+  cross-turn HARD lock once poisoned an unrelated file-delete turn (blocked its own `run_shell`,
+  stuck-bail). Keystroke-leak protection is independent: `_DESKTOP_INPUT` stays blocked while a browser
+  is foreground. Also: a blocked verify (`capture_screen`/`browser_read`) does NOT count as verification,
+  and a blocked mutation owes no verify. **Gotcha:** `browser_*` drives a **separate automation Chrome**
+  (`data/chrome-automation`), NOT necessarily the tab you're looking at — to play/pause a video already
+  on screen use a **media key** (`press_keys 'playpause'`), not browser nav.
+- **Permissions (destructive-action confirms):** `config.PERMISSION_MODE` (`PROJECTXY_PERMISSIONS`,
+  `allow`|`ask`, **default `allow`**; persisted `ui_prefs.permissions`, WS `set_permissions`, in
+  `emit_config` as `permissions`; Settings → System). `allow` = destructive actions (`run_shell` +
+  `DESTRUCTIVE_MARKERS`) run without a prompt (trace `permission_auto_allow`); `ask` = per-action confirm
+  (design §9). **Still guarding in `allow` mode:** the kill switch, spoken "stop" (`VOICE_STOP`), the
+  `ask_user` tool, and the shadow-preview countdown. Hermes `session/request_permission` auto-approves
+  when mode is `allow` OR `HERMES_AUTO_APPROVE`.
 - **Power controls:** tray + panel offer "Run in background" (hide overlay, keep hotkeys) and
   "Turn off" (WS `shutdown` → core `os._exit`, then Electron quits).
 
@@ -167,6 +183,12 @@ which is why Hermes turns are wrapped in the same span.
   `open_app` launches via PowerShell `Start-Process` with the name passed in an env var.
 - Fire-and-forget coroutines must keep a strong ref (`self._spawn` / `_bg_tasks`) or the loop can GC
   them mid-flight. The sqlite `Store` is one shared connection — every access goes through its `_lock`.
+- Don't search for a process by `CommandLine -match '<pattern>'` alone (Get-CimInstance) — your OWN
+  query process contains the pattern and self-matches ("a new driver appeared" when none did, twice).
+  Always ALSO filter by process `Name` (e.g. python).
+- Don't trust an e2e harness verdict without checking units — a disk-free task answered 178 **GiB**
+  but the verifier computed 191 decimal **GB** and did a raw ±5 match → 4 false "failures". Jarvis was
+  right. Verify units before trusting a pass/fail.
 
 ## Memory (design §12, shipped + hardened)
 
@@ -186,8 +208,17 @@ As-built the loop now exceeds the original §12 (all local, all off the turn):
   (`keywords` col) makes recall paraphrase-robust; `search_turns` is `ORDER BY rank`.
 - **Action-time lessons:** a matching lesson is injected into the tool result as the agent acts with
   that tool (`mind.lessons_for_action`).
-- **Dreaming:** `_dream_loop` every `MEM_DREAM_MINUTES` summarizes idle sessions + synthesizes an
+- **Dreaming:** `_dream_loop` every `MEM_DREAM_MINUTES` (20) summarizes idle sessions + synthesizes an
   editable user **profile** (`mem_kv`) injected each turn; sessions also summarize on shutdown.
+- **Daily maintenance + prune:** `mind.daily_maintenance` (once/24h at the end of a `dream()` tick,
+  gated by `mem_kv['last_daily_maintenance']`) re-synthesizes the profile from CURRENT facts (deleted/
+  superseded facts drop out of the always-injected profile) + `store.prune_memory(MEM_PRUNE_DAYS)` —
+  deletes facts superseded >`MEM_PRUNE_DAYS` (default 30, `PROJECTXY_MEM_PRUNE_DAYS`, 0 disables) days
+  ago and never-hit (`hits=0`) lessons older than that. Memory is NOT append-forever.
+- **Reflector is guard-immune:** outcomes starting `[blocked` are labeled `BLOCKED-BY-SAFETY-GUARD`
+  (not FAILED); the reflector may only learn "chose a tool outside the current context", NEVER a
+  workaround that routes around the guard (no web/cloud file managers for local files). `[DENIED` (user
+  said no) still counts as a lesson-worthy failure — that's a user signal, not a guard.
 - **Measure:** `scripts/passk.py` = a pass^k consistency harness (drives the running core N× per task).
 
 ## Hermes mode (optional brain, opt-in — prototype)
