@@ -56,7 +56,8 @@ id, tagged `local-brain`; memory-loop calls are their own `memory-*` traces. Que
 **langfuse skill** (`.claude/skills/langfuse/`) via `npx langfuse-cli` — it surfaces failures
 `trace.jsonl` can't (e.g. it caught reasoning tokens starving `_chat_json` to empty `content`; see
 below). Host resolves from `LANGFUSE_HOST` **or** `LANGFUSE_BASE_URL` (this repo's `.env` uses the
-**US** region). Hermes mode is NOT traced (external process, its own observability). Deps are additive
+**US** region). Hermes turns ARE traced too (a `brain-turn` span with input/output, tag `hermes`, so the
+evaluators score them) — but Hermes's internal model loop/generations aren't captured (external process). Deps are additive
 (OpenTelemetry only — no numpy/torch change); import is off-loop in `_warm_all` so it never gates the
 WS bind, and `Brain.client` is lazy for the same reason. **When a reasoning-by-default model (deepseek
 v4) makes a `max_tokens`-capped JSON call, disable reasoning** (`extra_body={"reasoning":{"enabled":

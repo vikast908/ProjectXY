@@ -579,8 +579,10 @@ at `.claude/skills/langfuse/`). **Off unless keys are set** — same optional-fe
   fallback is load-bearing: the SDK default is EU). `PROJECTXY_TRACING=0` force-disables.
 - **Deps:** `langfuse>=3` (resolves to **4.13.0**) installed into `.venv312` — verified **purely additive**
   (OpenTelemetry packages only; numpy/torch/openai/pydantic/onnxruntime **unchanged**, so Kokoro/VAD/Whisper
-  are safe). Left **commented** in `requirements.txt` (optional). **Hermes mode is NOT traced** here — it's
-  an external process that owns its own observability.
+  are safe). Left **commented** in `requirements.txt` (optional). **Hermes turns ARE traced** — `HermesBrain.
+  run_turn` is wrapped in the same `brain-turn` span (tag `hermes`) with input/output, so the evaluators score
+  them; Hermes's internal model loop/generations aren't captured (external process). (Added 2026-07-06 — in
+  Hermes mode nothing was traced, so no `brain-turn` existed and the evaluators had nothing to score.)
 - **First catch (same day):** traces showed `memory-reflect` generations with usage 455in/**401out** at
   `max_tokens=400` and `content: None` — DeepSeek's default hidden reasoning ate the whole capped budget,
   so the learning loop silently extracted nothing (~2/5 calls). Fixed in `mind._chat_json`:
