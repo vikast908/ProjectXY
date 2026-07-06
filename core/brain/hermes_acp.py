@@ -236,6 +236,20 @@ class HermesBrain:
 
     # --- the turn (mirrors Brain.run_turn) -----------------------------------
     async def run_turn(self, user_text: str) -> str:
+        """Wrap the Hermes turn in one Langfuse trace (no-op when tracing is off) so the same
+        evaluators that score the local brain also score Hermes answers. Hermes runs its model
+        loop in an external process, so no generations nest here — but the trace carries the
+        user's message in + final answer out, which is exactly what the judges read. Named
+        'brain-turn' + tagged 'hermes' so it matches the existing evaluator filters."""
+        from core import telemetry
+        with telemetry.turn_span("brain-turn", user_text=user_text,
+                                 session_id=getattr(self.app, "session_id", None),
+                                 tags=["hermes"]) as span:
+            answer = await self._run_turn(user_text)
+            telemetry.set_output(span, answer)
+            return answer
+
+    async def _run_turn(self, user_text: str) -> str:
         import asyncio
         if not self.available():
             ok = await asyncio.to_thread(self.start)
