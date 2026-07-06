@@ -140,6 +140,21 @@ M4 consolidation + Memory panel. Remaining refinement (deferred): **embeddings**
 recall (today recall is keyword/FTS5), and a per-item **write-approval** flow (today it's a
 single on/off toggle + delete-from-panel).
 
+## Observability — ✅ SHIPPED 2026-07-06 (Langfuse tracing; design.md §0)
+
+Optional LLM tracing via **Langfuse** (`core/telemetry.py`), off unless keys are set. OpenAI drop-in
+captures every brain/memory/vision call (model, tokens, cost, latency); one trace per turn, rounds +
+vision nested, grouped by session; memory-loop calls tagged separately. Installed skill at
+`.claude/skills/langfuse/` (query traces via `npx langfuse-cli`). First-day payoff: the traces caught
+reasoning tokens starving `_chat_json` to empty content (fixed — reasoning disabled on those calls).
+
+Deferred polish (nice-to-have, surfaced from the first traces):
+- Set **`OTEL_SERVICE_NAME=projectxy`** — traces currently show `service.name: unknown_service`.
+- Optional static **`user_id`** on traces for dashboard completeness (single-user app, low value today).
+- **Tighter OpenAI connect timeout** — one dead-network turn hung ~12.5s on the first connect before the
+  retry ladder kicked in; a ~3s connect timeout would fail faster (matters for a real-time voice loop).
+- **Scores / user feedback** — capture thumbs/quality as Langfuse scores (skill has `user-feedback.md`).
+
 ## Performance / quality
 
 - **GPU STT** ✅ — Whisper runs on the GPU via CTranslate2 (`nvidia-cublas-cu12` + `nvidia-cudnn-cu12`),

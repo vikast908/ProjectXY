@@ -39,6 +39,26 @@ OPENROUTER_HEADERS = {
     "X-Title": "ProjectXY",
 }
 
+# --- Langfuse tracing (optional LLM observability; see core/telemetry.py) ---
+# OFF unless BOTH keys are set AND the `langfuse` package is installed. Uses the
+# standard LANGFUSE_* env var names (same as the langfuse skill / CLI), loaded from
+# .env above. PROJECTXY_TRACING=0 force-disables even when keys are present.
+LANGFUSE_PUBLIC_KEY = os.environ.get("LANGFUSE_PUBLIC_KEY", "")
+LANGFUSE_SECRET_KEY = os.environ.get("LANGFUSE_SECRET_KEY", "")
+# The Python SDK reads LANGFUSE_HOST; the langfuse CLI/skill uses LANGFUSE_BASE_URL. Accept
+# either so a self-hosted instance set for the CLI still points the SDK at the right server
+# (else traces silently go to cloud.langfuse.com). telemetry exports the resolved value back
+# into LANGFUSE_HOST so the SDK singleton picks it up.
+LANGFUSE_HOST = (os.environ.get("LANGFUSE_HOST")
+                 or os.environ.get("LANGFUSE_BASE_URL")
+                 or "https://cloud.langfuse.com")
+TRACING = os.environ.get("PROJECTXY_TRACING", "1") != "0"
+
+def tracing_enabled() -> bool:
+    """User intent to trace: master switch on + both Langfuse keys present. Whether the
+    SDK actually loaded is decided in telemetry (so this stays import-cheap on the loop)."""
+    return TRACING and bool(LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY)
+
 # --- IPC (WebSocket to the Electron overlay) ---
 WS_HOST = os.environ.get("PROJECTXY_WS_HOST", "127.0.0.1")
 WS_PORT = int(os.environ.get("PROJECTXY_WS_PORT", "8765"))

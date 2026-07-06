@@ -72,3 +72,9 @@ first, then the overlay. Push-to-talk and hotkeys are wired in Phase 0/1; see `d
 
 > **Privacy:** voice stays local; screen content is sent to OpenRouter when perception runs.
 > Run on a personal machine. See `prd.md` NFR-Privacy.
+
+> **Optional LLM tracing (Langfuse):** off by default. Set `LANGFUSE_PUBLIC_KEY` +
+> `LANGFUSE_SECRET_KEY` (+ `LANGFUSE_BASE_URL` for US/self-hosted) in `.env` and `pip install langfuse`
+> to trace every brain/memory/vision call — model, tokens, cost, latency — one trace per turn, grouped
+> by session (`core/telemetry.py`, `design.md` §0). When on, transcripts + screen descriptions are sent
+> to your Langfuse instance. `PROJECTXY_TRACING=0` force-disables.

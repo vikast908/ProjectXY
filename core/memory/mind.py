@@ -36,19 +36,96 @@ def _overlap(query_toks: set, text: str) -> int:
     return len(query_toks & _tokens(text))
 
 
-def _chat_json(system: str, user: str, max_tokens: int = 400) -> dict:
-    """One cheap non-streaming call that must return a JSON object; parsed defensively."""
+def _balanced_object(txt: str) -> str | None:
+    """First brace-balanced {...} substring, respecting string literals + escapes. More robust
+    than a greedy `\\{.*\\}` regex, which over-grabs when the model appends prose or a 2nd object."""
+    start = txt.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = esc = False
+    for i in range(start, len(txt)):
+        ch = txt[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return txt[start:i + 1]
+    return None  # unbalanced (e.g. truncated by max_tokens)
+
+
+def _repair_json(s: str) -> str:
+    """Best-effort fixes for the malformations this budget model actually emits (seen in the
+    trace as `Expecting ',' delimiter`): trailing commas, and a missing comma between adjacent
+    values/objects. Runs blindly over the text, so it's a last resort after a strict parse."""
+    s = re.sub(r",\s*([}\]])", r"\1", s)             # trailing comma before } or ]
+    s = re.sub(r"(})\s*({)", r"\1,\2", s)            # }{   -> },{
+    s = re.sub(r"(])\s*(\[)", r"\1,\2", s)           # ][   -> ],[
+    s = re.sub(r'("[ \t]*)\n([ \t]*")', r'\1,\n\2', s)  # "..."<nl>"..."  (missing comma between them)
+    return s
+
+
+def _loose_loads(txt: str) -> dict:
+    """Parse a JSON object from a model reply, tolerating the budget model's common malformations
+    (code fences, over-grabbing, trailing/missing commas). Returns {} if nothing usable — memory
+    extraction is best-effort, so a garbled reply just yields nothing."""
+    if not txt:
+        return {}
+    txt = re.sub(r"```(?:json)?", "", txt)           # strip markdown fences if present
+    candidate = _balanced_object(txt) or txt
+    for attempt in (candidate, _repair_json(candidate)):
+        try:
+            obj = json.loads(attempt)
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            continue
+    return {}
+
+
+def _chat_json(system: str, user: str, max_tokens: int = 400, name: str = "memory-llm") -> dict:
+    """One cheap non-streaming call that must return a JSON object; parsed defensively.
+    `name` labels the Langfuse trace (these run in background tasks, off any turn span)."""
     try:
-        r = _c().chat.completions.create(
+        from core import telemetry
+        kwargs = dict(
             model=config.MODEL, temperature=0, max_tokens=max_tokens,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            # DeepSeek v4 flash reasons by default, and reasoning tokens count toward
+            # max_tokens — on these hard-capped calls the hidden reasoning sometimes ate
+            # the ENTIRE budget and starved content to None (seen live via Langfuse:
+            # usage 455in/401out with max_tokens=400, content=None → the learning loop
+            # silently extracted nothing). These are cheap JSON extractions; no reasoning.
+            extra_body={"reasoning": {"enabled": False}},
         )
-        txt = (r.choices[0].message.content or "").strip()
-        m = re.search(r"\{.*\}", txt, re.S)
-        return json.loads(m.group()) if m else {}
+        if telemetry.enabled():
+            kwargs["name"] = name
+            kwargs["metadata"] = {"langfuse_tags": ["memory"]}
+        r = _c().chat.completions.create(**kwargs)
     except Exception as e:
         trace.event("memory_error", where="chat_json", error=str(e))
         return {}
+    txt = (r.choices[0].message.content or "").strip()
+    if not txt:
+        # Starvation guard: reasoning:{enabled:false} above should prevent this; if a
+        # future model ignores/rejects the knob, surface it distinctly — never silently.
+        fin = getattr(r.choices[0], "finish_reason", None)
+        trace.event("memory_error", where="chat_json",
+                    error=f"empty content (finish_reason={fin})")
+        return {}
+    obj = _loose_loads(txt)
+    if not obj:
+        trace.event("memory_error", where="chat_json", error="unparseable json", raw=txt[:160])
+    return obj
 
 
 # --- M1: recall -------------------------------------------------------------
@@ -116,7 +193,8 @@ def summarize_session(store, session_id: int) -> None:
     convo = "\n".join(f"{t['role']}: {t['text']}" for t in turns[:50])[:4000]
     out = _chat_json(
         'Summarize this voice-assistant conversation in ONE sentence: what the user wanted and '
-        'what was done. Return JSON {"summary":"..."}.', convo, max_tokens=120)
+        'what was done. Return JSON {"summary":"..."}.', convo, max_tokens=120,
+        name="memory-summarize")
     if out.get("summary"):
         store.set_session_summary(session_id, out["summary"])
         trace.event("memory_summary", session=session_id)
@@ -169,7 +247,7 @@ def reflect(store, session_id, user_text, answer, outcomes, prior=None) -> None:
         ctx += "Tool outcomes:\n" + "\n".join(
             f"- {o['tool']}: {'ok' if o.get('ok') else 'FAILED'}: {str(o.get('result',''))[:160]}"
             for o in outcomes)
-    out = _chat_json(_REFLECT_SYS, ctx, max_tokens=400)
+    out = _chat_json(_REFLECT_SYS, ctx, max_tokens=400, name="memory-reflect")
     nf = nl = 0
     for f in (out.get("facts") or [])[:3]:
         if isinstance(f, dict) and f.get("text"):
@@ -233,7 +311,8 @@ def _upsert_fact(store, kind, text, keywords, session_id) -> bool:
         return store.add_fact(kind, text, source_session=session_id, keywords=keywords) > 0
     listing = "\n".join(f"[{n['id']}] ({n['kind']}) {n['text']}" for n in neighbors)
     op = _chat_json(_CONSOLIDATE_SYS,
-                    f"Existing facts:\n{listing}\n\nNew candidate ({kind}): {text}", max_tokens=200)
+                    f"Existing facts:\n{listing}\n\nNew candidate ({kind}): {text}", max_tokens=200,
+                    name="memory-consolidate")
     action = str(op.get("op", "ADD")).upper()
     final = (op.get("text") or text).strip()
     kw = op.get("keywords") or keywords
@@ -282,7 +361,7 @@ def synthesize_profile(store) -> None:
     if len(facts) < 2:
         return                                   # nothing worth condensing yet
     listing = "\n".join(f"- {f['text']}" for f in facts[:40])
-    out = _chat_json(_PROFILE_SYS, listing, max_tokens=200)
+    out = _chat_json(_PROFILE_SYS, listing, max_tokens=200, name="memory-profile")
     prof = (out.get("profile") or "").strip()
     if prof:
         store.kv_set("profile", prof[:600])
@@ -322,7 +401,7 @@ def propose_skill(store, user_text: str, tool_sequence: list, answer: str, outco
         return                               # last action failed — not a clean success to memorize
     out = _chat_json(_SKILL_SYS,
                      f"Task: {user_text}\nTools used in order: {', '.join(tool_sequence)}\n"
-                     f"Result: {answer[:300]}", max_tokens=400)
+                     f"Result: {answer[:300]}", max_tokens=400, name="memory-propose-skill")
     if not out.get("save") or not out.get("name") or not out.get("steps"):
         return
     _write_skill(out["name"], out.get("triggers", ""), out["steps"],

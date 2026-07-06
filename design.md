@@ -551,6 +551,43 @@ so the Hermes brain (spawns `hermes acp` from that install) always runs the late
 one) — a Hermes-side issue, not the voice engines (STT/TTS verified working). The local DeepSeek brain is
 the reliable default; toggle Hermes in Settings.
 
+### Update — 2026-07-06 (Langfuse tracing — optional LLM observability)
+
+Added end-to-end LLM tracing via **Langfuse**, following the langfuse `instrumentation` skill (installed
+at `.claude/skills/langfuse/`). **Off unless keys are set** — same optional-feature discipline as GPU STT
+/ vision / Hermes; when off, the code is a byte-for-byte no-op.
+
+- **Single choke point: `core/telemetry.py`.** `enabled()` = master switch (`PROJECTXY_TRACING`, default on)
+  + both `LANGFUSE_*` keys present + the `langfuse` package importable; any missing → silent no-op.
+- **Framework integration over manual spans** (skill's baseline): `client.make_client()` hands out the
+  **Langfuse OpenAI drop-in** when tracing is on (it `wrapt`-patches `openai`'s `Completions.create`), so
+  **every** brain / memory / vision call is auto-captured as a *generation* with model name, token usage
+  (→ cost), and latency. Streaming adds `stream_options={"include_usage":True}` so tokens are recorded.
+- **Span hierarchy = one trace per turn.** `Brain.run_turn` wraps the turn in `telemetry.turn_span(...)`;
+  because `asyncio.to_thread` copies contextvars into the worker thread, the streamed rounds (and tool-time
+  `vision.describe/locate`) **nest** under that turn's trace. Trace **input** = the user's message (set
+  explicitly via `set_trace_io`, never raw args), **output** = the final answer, **session_id** = the
+  app's episodic session id (→ Sessions view groups a conversation), tag `local-brain`. Memory-learning
+  calls run off any turn, so each is its own trace named `memory-reflect` / `-summarize` / `-consolidate`
+  / `-profile` / `-propose-skill`, tagged `memory`.
+- **Lifecycle:** SDK import + `auth_check()` warmed **off-loop** in `_warm_all` (heavy OpenTelemetry import
+  must not gate the WS bind — so `Brain.client` is now **lazy**, built on the first turn, not in `__init__`
+  which runs pre-bind). `_shutdown` flushes + `shutdown()`s the exporter so "Turn off" never drops traces.
+- **Config:** `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` + host from **`LANGFUSE_HOST` *or* the CLI's
+  `LANGFUSE_BASE_URL`** (resolved in `config`, re-exported to `LANGFUSE_HOST` so the SDK singleton agrees —
+  this repo's `.env` uses `LANGFUSE_BASE_URL=https://us.cloud.langfuse.com`, the **US** region, so the
+  fallback is load-bearing: the SDK default is EU). `PROJECTXY_TRACING=0` force-disables.
+- **Deps:** `langfuse>=3` (resolves to **4.13.0**) installed into `.venv312` — verified **purely additive**
+  (OpenTelemetry packages only; numpy/torch/openai/pydantic/onnxruntime **unchanged**, so Kokoro/VAD/Whisper
+  are safe). Left **commented** in `requirements.txt` (optional). **Hermes mode is NOT traced** here — it's
+  an external process that owns its own observability.
+- **First catch (same day):** traces showed `memory-reflect` generations with usage 455in/**401out** at
+  `max_tokens=400` and `content: None` — DeepSeek's default hidden reasoning ate the whole capped budget,
+  so the learning loop silently extracted nothing (~2/5 calls). Fixed in `mind._chat_json`:
+  `extra_body={"reasoning":{"enabled":False}}` (verified live — finish=stop, 22–162 output tokens of pure
+  content) + a distinct `memory_error: empty content (finish_reason=…)` trace event so starvation can never
+  be silent. resume.md lesson 53.
+
 ---
 
 ## 1. Architecture

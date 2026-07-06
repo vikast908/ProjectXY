@@ -37,8 +37,9 @@ def describe(image_b64: str | None, focus: str | None = None) -> str:
     if focus:
         prompt += f"\n\nThe assistant is trying to: {focus}\nEmphasize anything relevant to that."
     try:
+        from core import telemetry
         c = _get_client()
-        r = c.chat.completions.create(
+        kwargs = dict(
             model=config.VISION_MODEL,
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": prompt},
@@ -47,6 +48,9 @@ def describe(image_b64: str | None, focus: str | None = None) -> str:
             ]}],
             max_tokens=config.VISION_HELPER_MAX_TOKENS,
         )
+        if telemetry.enabled():
+            kwargs["name"] = "vision-describe"   # nests under the active turn span
+        r = c.chat.completions.create(**kwargs)
         return (r.choices[0].message.content or "").strip()
     except Exception as e:
         return f"[vision helper unavailable: {e}]"
@@ -71,8 +75,9 @@ def locate(description: str):
     try:
         import json
         import re
+        from core import telemetry
         c = _get_client()
-        r = c.chat.completions.create(
+        kwargs = dict(
             model=config.VISION_MODEL,
             messages=[{"role": "user", "content": [
                 {"type": "text", "text": prompt},
@@ -80,6 +85,9 @@ def locate(description: str):
             ]}],
             max_tokens=40,
         )
+        if telemetry.enabled():
+            kwargs["name"] = "vision-locate"
+        r = c.chat.completions.create(**kwargs)
         txt = (r.choices[0].message.content or "").strip()
         mobj = re.search(r"\{[^}]*\}", txt)
         if not mobj:

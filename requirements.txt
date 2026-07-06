@@ -9,6 +9,12 @@ openai>=1.40            # OpenRouter client (OpenAI-compatible)
 python-dotenv>=1.0      # load .env
 websockets>=12.0        # IPC to the Electron overlay
 
+# --- Optional: Langfuse tracing (LLM observability) — off unless keys are set ---
+# Traces every brain/memory/vision LLM call via the Langfuse OpenAI drop-in (core/telemetry.py).
+# Activate by setting LANGFUSE_PUBLIC_KEY + LANGFUSE_SECRET_KEY (+ optional LANGFUSE_HOST) in .env,
+# then installing this. Without the keys the code is a no-op, so leaving it uninstalled is fine.
+# langfuse>=3.0         # pulls in OpenTelemetry; imported lazily + off-loop, never gates startup
+
 # --- Tier 1: Phase 1 (voice + perception) ---
 mss>=9.0                # screenshots
 Pillow>=10.0            # image encoding
