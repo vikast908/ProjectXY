@@ -12,22 +12,20 @@ docs before the code:
 
 ```
 core/      Python service — state machine, brain (OpenRouter) + optional Hermes-Agent brain (ACP),
-           voice: pluggable STT (Parakeet/onnx-asr | Whisper turbo) + pluggable TTS (Chatterbox with
-           voice cloning | Kokoro), configurable voice/accent/speed/effects; perception, actions
+           voice: STT (faster-whisper, GPU large-v3-turbo / CPU distil-small.en, device-selectable) +
+           TTS (Kokoro, configurable voice/accent/speed/effects); perception, actions
            (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills),
-           mcp_actuators.py (MCP server exposing our Windows actuators to Hermes); audio/worker.py +
-           {chatterbox,parakeet}_client.py drive isolated engine-worker venvs;
+           mcp_actuators.py (MCP server exposing our Windows actuators to Hermes);
            audio/earcons.py (numpy earcons) + audio/ducking.py (pycaw audio ducking)
 overlay/   Electron UI — two windows: the ambient orb (14 designs + color picker) + a control panel
            (chat-history sessions; full-page Settings/Memory views; single composer bar with mic/type/
            send/stop; activity-grouped action pills; "heard" toast pill; suggestion chips on empty state;
-           voice-clone Browse… file picker; "ready — models warmed" line); Tau theme
+           "ready — models warmed" line); Tau theme
 skills/    *.md how-tos (browser, windows11, files, system, media, web-research, vscode, clipboard,
            help) injected per task; hot-reload — edit to improve behavior; agent-written auto-*.md
 scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 (20s health-check,
            auto-relaunch, .maintenance-aware) · restart_and_update.ps1 (restart + git-sync/update
-           Hermes; Desktop hermes.bash/.bat wrap it) · setup_chatterbox.ps1 / setup_parakeet.ps1
-           (isolated engine venvs) · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
+           Hermes; Desktop hermes.bash/.bat wrap it) · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
            · install_autostart.ps1 (registers supervisor at logon) · test_e2e.py / inject.py
 ```
 
@@ -37,8 +35,7 @@ scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 
 > (facts / sessions / skills / lessons — Memory panel, `design.md` §12). **2026-07-05:** memory +
 > task-reliability hardening (Tiers 1–4), UI/UX overhaul (`design.md` §10), **configurable voice /
 > accent / effects** (`design.md` §7), opt-in **Hermes-Agent brain over ACP** (`design.md` §13),
-> **pluggable speech engines** (Parakeet/Whisper-turbo STT, Chatterbox/Kokoro TTS with **voice cloning**,
-> isolated worker venvs — FR-21/22), **Speculative Perception Cache** (7–11× faster), GPU STT, **orb
+> **Speculative Perception Cache** (7–11× faster), GPU STT (faster-whisper large-v3-turbo), **orb
 > overhaul** (14 designs + color picker), **production-feel hardening** (attention gate / wake word,
 > earcons, spoken-error translation, LLM retry, progress narration, mic hot-swap recovery, audio ducking,
 > supervisor + `.maintenance` marker, single-instance guard, ready signal — FR-24/25/26). Next: land

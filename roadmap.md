@@ -108,16 +108,14 @@ persisted, live preview; applies in local and Hermes mode. **Deferred:** more la
 language extensions), and optional cloud engines (Edge free / ElevenLabs) for hundreds more voices —
 declined for now to stay local-first.
 
-## Pluggable speech engines + voice cloning — ✅ SHIPPED 2026-07-05 (design §0, FR-21/FR-22)
+## Pluggable speech engines + voice cloning — ❌ REMOVED 2026-07-06 (was FR-21/FR-22; design §0)
 
-Speech is engine-pluggable (Settings): **STT** = Parakeet TDT 0.6B via onnx-asr (best on Indian/non-US
-accents, ~0.8s) | Whisper Large V3 Turbo (GPU via CTranslate2); **TTS** = Chatterbox (natural, cloneable)
-| Kokoro (fast). Conflicting-dep engines (Chatterbox: numpy/torch pins; Parakeet) run in **isolated
-worker venvs** as stdio subprocesses with a parent-PID watchdog + graceful fallback, so the core stays
-clean and voice never breaks. **Voice cloning** = named clones from a ~10s `.wav/.m4a/.mp3` clip,
-auto-cleaned (WPE dereverb + noisereduce) before use. Setup: `scripts/setup_{chatterbox,parakeet}.ps1`.
-**Deferred:** Hindi/other-language TTS (Kokoro has Hindi voices — wire a language route); GPU for the
-onnx-asr STT (CPU is fine at ~0.8s); pre-cleaning clones on add (today it's lazy on first synth).
+Shipped 2026-07-05, **reverted 2026-07-06**: Parakeet (STT) and Chatterbox (TTS) + voice cloning ran in
+isolated GPU worker venvs that **hung and hogged the GPU** (orphaned workers kept a device pinned). Now
+**STT = faster-whisper only** (device-selectable: GPU large-v3-turbo via CTranslate2 / CPU distil-small.en)
+and **TTS = Kokoro only** (voice/accent/speed/effect still configurable). Voice cloning is gone with
+Chatterbox. **Deferred (still open):** Hindi/other-language TTS (Kokoro has Hindi voices — wire a language
+route).
 
 ## Near-term
 
@@ -157,9 +155,8 @@ Deferred polish (nice-to-have, surfaced from the first traces):
 
 ## Performance / quality
 
-- **GPU STT** ✅ — Whisper runs on the GPU via CTranslate2 (`nvidia-cublas-cu12` + `nvidia-cudnn-cu12`),
-  ~0.6s/utterance for large-v3-turbo. (Parakeet/onnx-asr STT is CPU at ~0.8s — a GPU onnxruntime is a
-  possible future bump but not needed.) Chatterbox TTS runs on the GPU in its own venv (torch 2.6 cu124).
+- **GPU STT** ✅ — faster-whisper runs on the GPU via CTranslate2 (`nvidia-cublas-cu12` +
+  `nvidia-cudnn-cu12`), ~0.6s/utterance for large-v3-turbo; CPU falls back to distil-small.en.
 - **Silero VAD** ✅ — shipped (bundled with faster-whisper, via onnxruntime); energy is the capture floor
   and Silero adds detections. Endpointing also got longer end-silence + semantic hold.
 - **GPU OCR** — deferred: onnxruntime's CUDA EP needs a CUDA version that conflicts with the STT stack;

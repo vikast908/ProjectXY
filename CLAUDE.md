@@ -100,24 +100,11 @@ False}}`) — hidden reasoning can eat the whole cap and starve `content` to Non
   barge-in** (`BARGE_IN`) keeps the mic open while speaking and interrupts only on speech above the echo
   floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS`. All flag-guarded → degrade to the prior energy-VAD path.
   Mic-side behaviour needs LIVE tuning (can't be validated headlessly); flags above are the knobs.
-- **Speech engines are pluggable** (Settings; `config.STT_ENGINE`/`TTS_ENGINE`): STT `parakeet`
-  (NVIDIA Parakeet TDT — best on Indian accent) | `whisper` (large-v3-turbo); TTS `chatterbox`
-  (most natural + voice cloning via `TTS_CLONE_REF`) | `kokoro`. **Chatterbox & Parakeet run in
-  ISOLATED venvs as stdio subprocess workers** (`core/audio/worker.py` + `*_client.py` ↔
-  `scripts/*_worker.py`) — Chatterbox's deps (numpy 1.26/torch 2.6) would wreck the core env, and
-  Parakeet runs via **onnx-asr** (NOT NeMo — NeMo hard-crashes on Windows, exit 5), isolated too.
-  Venvs live outside OneDrive (`%LOCALAPPDATA%\ProjectXY\venvs`), built by `scripts/setup_*.ps1`.
-  `available()`=False until installed → STT falls back parakeet→whisper, TTS chatterbox→kokoro (never
-  breaks). NEVER `pip install chatterbox-tts` into `.venv312` — it downgrades numpy/torch and breaks
-  Kokoro + the VAD. Chatterbox's perth watermarker ships as None on this env → the worker patches a
-  no-op (else load crashes). Parakeet = onnx-asr (`onnx-asr[cpu]` + `huggingface_hub`); ~0.8s/utterance.
-  Isolated engine venvs live in `%LOCALAPPDATA%\ProjectXY\venvs` (built by `scripts/setup_*.ps1`); each
-  worker self-exits via a **parent-PID watchdog** so GPU workers never orphan (that caused a "mic gated"
-  crash). `worker.request()` waits WITHOUT its lock so `stop()`/barge-in can kill a hung synth.
-- **Voice cloning is NAMED + auto-cleaned** (`data/cloned_voices.json`; panel add/select/remove): every
-  reference (`.wav/.m4a/.mp3` → 24k mono via bundled `imageio-ffmpeg`) is **dereverbed (nara_wpe) +
-  denoised (noisereduce) + trimmed/normalized** before cloning (`config.TTS_CLONE_CLEAN`) — Chatterbox
-  copies the room otherwise. Selecting a clone forces `TTS_ENGINE=chatterbox`.
+- **STT = faster-whisper only; TTS = Kokoro only.** Parakeet (STT), Chatterbox (TTS) and voice
+  cloning were **removed 2026-07-06** — the isolated GPU engine-workers hung and hogged the GPU
+  (design.md §0). There is no engine selector, no `STT_ENGINE`/`TTS_ENGINE`/`TTS_CLONE_*`, no worker
+  venvs. STT is device-selectable (Settings → Speech recognition: GPU `large-v3-turbo` / CPU
+  `distil-small.en`); TTS voice/accent/speed/effect stay configurable (below).
 - **Orbs: never author shaders blind.** 14 designs in `overlay/renderer/orb.js`; `ui_prefs.orb_color`
   (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER it first (a moderngl
   standalone context → PNG, then look) — shipping shaders unseen produced junk once. Keep them seam-free

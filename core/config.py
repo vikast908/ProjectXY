@@ -89,13 +89,7 @@ DESTRUCTIVE_MARKERS = [
 ]
 DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm
 
-# --- audio: speech-to-text (design §7) ---
-# Engine (Settings → Speech recognition engine). "parakeet" = NVIDIA Parakeet TDT 0.6B (best on
-# Indian-accented English, very fast — runs in an isolated worker venv); "whisper" = faster-whisper.
-# Falls back to whisper if the Parakeet worker isn't installed.
-STT_ENGINE = os.environ.get("PROJECTXY_STT_ENGINE", "parakeet").lower()  # parakeet | whisper
-# onnx-asr model id (runs Parakeet TDT via ONNX/onnxruntime — no NeMo, which crashes on Windows).
-PARAKEET_MODEL = os.environ.get("PROJECTXY_PARAKEET_MODEL", "nemo-parakeet-tdt-0.6b-v2")
+# --- audio: speech-to-text (faster-whisper; design §7) ---
 # Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
 # CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12); stt.py adds their DLLs to PATH and
 # falls back to CPU if CUDA can't load. GPU lets a big, accent-accurate model run fast.
@@ -126,6 +120,10 @@ VAD_CONTINUE_MS = int(os.environ.get("PROJECTXY_VAD_CONTINUE_MS", "1500"))
 # Barge-in: keep the mic open while the assistant speaks so you can talk over it. Echo-aware —
 # needs sustained speech (BARGE_MIN_MS) ABOVE the measured echo floor × BARGE_ECHO_FACTOR to
 # interrupt, so it doesn't trip on the assistant's own voice. Best with headphones. 0 disables.
+# Spoken "stop" mid-task: keep the mic open during a turn's SILENT tool execution (not just
+# while speaking) so a said "stop"/"cancel" kills the running turn — barge-in alone needs
+# sustained loud speech and misses a short word. Off = prior gated behavior. See main._maybe_stop.
+VOICE_STOP = os.environ.get("PROJECTXY_VOICE_STOP", "1") != "0"
 BARGE_IN = os.environ.get("PROJECTXY_BARGE_IN", "1") != "0"
 BARGE_MIN_MS = int(os.environ.get("PROJECTXY_BARGE_MIN_MS", "500"))
 BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
@@ -155,24 +153,6 @@ DUCK_FACTOR = float(os.environ.get("PROJECTXY_DUCK_FACTOR", "0.3"))   # others' 
 # If a turn runs longer than this with no audio playing, say a short "still working on it" so a
 # multi-step task isn't 30-60s of dead air. 0 disables.
 PROGRESS_SPEECH_S = float(os.environ.get("PROJECTXY_PROGRESS_S", "12"))
-
-# --- TTS engine (design §7) ---
-# "chatterbox" = Resemble Chatterbox (most natural, supports voice cloning; runs in an isolated
-# worker venv because its deps conflict with ours); "kokoro" = fast local default. Falls back to
-# kokoro if the Chatterbox worker isn't installed.
-TTS_ENGINE = os.environ.get("PROJECTXY_TTS_ENGINE", "chatterbox").lower()   # chatterbox | kokoro
-# Chatterbox voice cloning: path to a short (~7-20s) reference clip to mimic. Empty = built-in voice.
-TTS_CLONE_REF = os.environ.get("PROJECTXY_TTS_CLONE_REF", "")
-# Clean EVERY clone reference before cloning (dereverb + denoise + trim/normalize) so the cloned
-# voice isn't echoey/noisy — Chatterbox otherwise mimics the room. 0 = use the raw clip.
-TTS_CLONE_CLEAN = os.environ.get("PROJECTXY_TTS_CLONE_CLEAN", "1") != "0"
-
-# Isolated worker venvs for engines whose deps conflict with the core (Chatterbox pins numpy 1.26 /
-# torch 2.6; Parakeet needs NeMo + torch-CUDA). Each runs as a subprocess worker; the core stays clean.
-# Kept OUT of OneDrive (large, sync-thrash). Created by scripts/setup_chatterbox.ps1 / setup_parakeet.ps1.
-_ENGINE_VENVS = os.path.expandvars(r"%LOCALAPPDATA%\ProjectXY\venvs")
-CHATTERBOX_VENV = os.environ.get("PROJECTXY_CHATTERBOX_VENV", os.path.join(_ENGINE_VENVS, "chatterbox"))
-PARAKEET_VENV = os.environ.get("PROJECTXY_PARAKEET_VENV", os.path.join(_ENGINE_VENVS, "parakeet"))
 
 # --- TTS voice / accent / speed / effect (design §7) ---
 # Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English).

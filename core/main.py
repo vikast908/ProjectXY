@@ -34,6 +34,11 @@ _CONFIRM_YES_PHRASES = ("go ahead", "do it", "go for it")
 # Conservative exact-phrase match: a mishear must not pause the assistant.
 _PAUSE_PHRASES = {"pause listening", "stop listening", "pause the mic", "mute the mic",
                   "stop the mic", "go to sleep", "pause yourself"}
+# Said mid-turn, these abort the RUNNING turn (config.VOICE_STOP). Single words matched as
+# whole tokens (so "please stop" works but "nonstop" doesn't); phrases matched as substrings.
+_STOP_WORDS = {"stop", "cancel", "abort", "quit", "halt"}
+_STOP_PHRASES = {"stop it", "cancel that", "never mind", "nevermind", "drop it",
+                 "forget it", "that's enough", "thats enough"}
 
 
 class App:
@@ -60,11 +65,7 @@ class App:
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
         if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
         if _ui.get("stt_device"): config.STT_DEVICE = _ui["stt_device"]   # persisted STT compute device
-        if _ui.get("stt_engine"): config.STT_ENGINE = _ui["stt_engine"]   # parakeet | whisper
-        if _ui.get("tts_engine"): config.TTS_ENGINE = _ui["tts_engine"]   # chatterbox | kokoro
-        if _ui.get("tts_clone_ref") is not None: config.TTS_CLONE_REF = _ui["tts_clone_ref"]
         if _ui.get("barge_in") is not None: config.BARGE_IN = bool(_ui["barge_in"])  # talk-over toggle
-        self.cloned_voices = self._load_clones()   # [{name, ref}] saved Chatterbox voice clones
         try:
             if _ui.get("tts_speed"): config.TTS_SPEED = float(_ui["tts_speed"])
         except (TypeError, ValueError):
@@ -228,21 +229,7 @@ class App:
                  "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                  "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
                  "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
-                 "stt_engine": config.STT_ENGINE, "tts_engine": config.TTS_ENGINE,
-                 "tts_clone_ref": config.TTS_CLONE_REF, "barge_in": config.BARGE_IN,
-                 "attention": self.attention_mode})
-        except Exception:
-            pass
-
-    def _load_clones(self) -> list:
-        try:
-            return json.loads((config.DATA_DIR / "cloned_voices.json").read_text())
-        except Exception:
-            return []
-
-    def _save_clones(self) -> None:
-        try:
-            config.save_json(config.DATA_DIR / "cloned_voices.json", self.cloned_voices)
+                 "barge_in": config.BARGE_IN, "attention": self.attention_mode})
         except Exception:
             pass
 
@@ -288,20 +275,6 @@ class App:
             config.dlog(f"[stt] model reload failed: {e}")
         await self.emit_config()
 
-    async def _warm_engines_bg(self):
-        """Start the isolated engine workers (Parakeet / Chatterbox) off the event loop when they're
-        the selected + installed engine, so the first turn isn't slow. No-op if not installed."""
-        try:
-            if stt.current_engine() == "parakeet":
-                from core.audio import parakeet_client
-                await asyncio.to_thread(parakeet_client.warm)
-            if tts.current_engine() == "chatterbox":
-                from core.audio import chatterbox_client
-                await asyncio.to_thread(chatterbox_client.warm)
-        except Exception as e:
-            config.dlog(f"[engines] warm failed: {e}")
-        await self.emit_config()
-
     def _config_msg(self) -> dict:
         from core.audio import effects
         from core.perception import ocr
@@ -317,14 +290,6 @@ class App:
                 "stt_device": config.STT_DEVICE,          # speech-recognition device preference
                 "stt_gpu": stt.gpu_available(),           # is a CUDA device present for STT?
                 "stt_effective": stt.current_device(),    # what STT is actually using
-                "stt_engine": config.STT_ENGINE,          # parakeet | whisper (preference)
-                "stt_engine_effective": stt.current_engine(),      # what STT engine is actually used
-                "parakeet_installed": stt.parakeet_installed(),
-                "tts_engine": config.TTS_ENGINE,          # chatterbox | kokoro (preference)
-                "tts_engine_effective": tts.current_engine(),      # what TTS engine is actually used
-                "chatterbox_installed": tts.chatterbox_installed(),
-                "clone_ref": config.TTS_CLONE_REF,        # active voice-clone reference (chatterbox)
-                "cloned_voices": self.cloned_voices,      # [{name, ref}] saved clones for the voice list
                 "barge_in": config.BARGE_IN,              # talk-over-the-assistant enabled?
                 "attention": self.attention_mode}         # smart (say "Jarvis") | always (answer everything)
 
@@ -498,45 +463,6 @@ class App:
             if self.attention_mode == "smart":
                 self._bump_attention()           # switching on shouldn't require "Jarvis" mid-chat
             self._save_ui(); await self.emit_config()
-        elif t == "set_stt_engine":              # parakeet | whisper
-            stt.set_engine(m.get("value", "whisper"))
-            self._save_ui()
-            self._spawn(self._warm_engines_bg())
-            await self.emit_config()
-        elif t == "set_tts_engine":              # chatterbox | kokoro
-            tts.set_engine(m.get("value", "kokoro"))
-            self._save_ui()
-            self._spawn(self._warm_engines_bg())
-            await self.emit_config()
-        elif t == "set_clone_ref":               # select a voice: "" = built-in, else a clone's ref path
-            config.TTS_CLONE_REF = (m.get("value") or "").strip()
-            if config.TTS_CLONE_REF:
-                config.TTS_ENGINE = "chatterbox"     # a clone only works with Chatterbox
-                self._spawn(self._warm_engines_bg())
-            self._save_ui(); await self.emit_config()
-        elif t == "add_clone_voice":             # register a named voice clone → appears in the list
-            name = (m.get("name") or "").strip()
-            path = (m.get("path") or "").strip()
-            if not name:
-                await self.emit({"type": "transcript", "role": "system", "text": "Clone needs a name."})
-            elif not (path and os.path.isfile(path)):
-                await self.emit({"type": "transcript", "role": "system",
-                                 "text": f"Clone file not found: {path}"})
-            else:
-                self.cloned_voices = [v for v in self.cloned_voices if v.get("name") != name]
-                self.cloned_voices.append({"name": name, "ref": path})
-                self._save_clones()
-                config.TTS_ENGINE = "chatterbox"; config.TTS_CLONE_REF = path   # activate the new voice
-                self._save_ui(); self._spawn(self._warm_engines_bg())
-            await self.emit_config()
-        elif t == "remove_clone_voice":
-            name = (m.get("name") or "").strip()
-            gone = next((v for v in self.cloned_voices if v.get("name") == name), None)
-            self.cloned_voices = [v for v in self.cloned_voices if v.get("name") != name]
-            self._save_clones()
-            if gone and config.TTS_CLONE_REF == gone.get("ref"):
-                config.TTS_CLONE_REF = ""; self._save_ui()      # deselected → back to built-in
-            await self.emit_config()
         elif t == "get_history":
             await self.emit(self._history_msg())
         elif t == "get_config":
@@ -705,7 +631,10 @@ class App:
             is_paused=lambda: self.sm.state == State.PAUSED,
             # While a confirm prompt is open, capture normally (the user's spoken yes/no must
             # get through even though a turn is technically in flight awaiting it).
-            is_speaking=lambda: tts.busy() or (self._turn_busy() and not self._awaiting_voice_confirm),
+            # Echo/barge mode while producing audio. With VOICE_STOP we do NOT also gate during
+            # a turn's SILENT execution, so a spoken "stop" is captured (routed in _on_utterance).
+            is_speaking=lambda: tts.busy() or (self._turn_busy() and not self._awaiting_voice_confirm
+                                               and not config.VOICE_STOP),
             on_barge=self._on_barge,
             on_status=self._on_mic_status,
         )
@@ -764,8 +693,37 @@ class App:
                 lambda: self._spawn(self._confirm_from_audio(samples)))
             return
         if busy and not self._barge_pending:
+            # A turn is running and the user spoke (not a barge). With VOICE_STOP, check whether
+            # they said "stop"/"cancel" and abort the turn; otherwise ignore (a mid-turn mutter
+            # must not start a new turn). Without it, drop as before.
+            if config.VOICE_STOP:
+                self.loop.call_soon_threadsafe(
+                    lambda: self._spawn(self._maybe_stop_from_audio(samples)))
             return
         self.loop.call_soon_threadsafe(self._launch_turn, samples)
+
+    async def _maybe_stop_from_audio(self, samples):
+        """A turn is running and the user spoke while it worked (mic stays open during silent
+        execution when VOICE_STOP is on). Transcribe; if it's a stop word, kill the turn — this
+        is the 'say stop' the progress narrator promises. Anything else is ignored so a mid-turn
+        remark never spawns an overlapping turn."""
+        if not self._turn_busy():
+            return
+        try:
+            text = await asyncio.wait_for(asyncio.to_thread(stt.transcribe, samples), timeout=15)
+        except Exception:
+            return
+        norm = re.sub(r"[^a-z' ]", " ", (text or "").lower())
+        norm = re.sub(r"\s+", " ", norm).strip()
+        if not norm:
+            return
+        toks = set(norm.split())
+        if (toks & _STOP_WORDS) or any(p in norm for p in _STOP_PHRASES):
+            trace.event("voice_stop", text=norm[:60])
+            config.dlog(f"[turn] voice stop heard ({norm!r}) — aborting the turn")
+            await self.on_kill()
+        else:
+            config.dlog(f"[turn] mid-turn speech ignored (not a stop word): {norm!r}")
 
     def _launch_turn(self, samples):
         if self._turn_busy() and not self._barge_pending:

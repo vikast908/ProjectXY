@@ -588,6 +588,24 @@ at `.claude/skills/langfuse/`). **Off unless keys are set** — same optional-fe
   content) + a distinct `memory_error: empty content (finish_reason=…)` trace event so starvation can never
   be silent. resume.md lesson 53.
 
+### Update — 2026-07-06 (removed Parakeet + Chatterbox — Whisper/Kokoro only)
+
+**Reverted the pluggable speech engines.** The isolated GPU engine-workers (Chatterbox TTS, and to a
+lesser extent Parakeet STT) **hung and pinned the GPU** — on a restart two orphaned `*_worker.py`
+processes were still holding the GPU. Removed them entirely. **STT is now faster-whisper only**
+(device-selectable: GPU `large-v3-turbo` / CPU `distil-small.en`); **TTS is Kokoro only** (voice /
+accent / speed / effect still configurable, §7). **Voice cloning is gone** (it was Chatterbox-only).
+
+Deleted: `core/audio/{parakeet_client,chatterbox_client,worker}.py`, `scripts/{parakeet_worker,
+chatterbox_worker,setup_parakeet,setup_chatterbox}.*`. Removed from code: `config.STT_ENGINE`/
+`TTS_ENGINE`/`PARAKEET_*`/`CHATTERBOX_*`/`TTS_CLONE_*` + engine-venv paths; the Parakeet dispatch in
+`stt.py` and the Chatterbox path + `_synth_chatterbox` in `tts.py`; the `set_stt_engine`/`set_tts_engine`/
+`set_clone_ref`/`add_clone_voice`/`remove_clone_voice` WS handlers, `_warm_engines_bg`, `cloned_voices`
+load/save, and the engine/clone fields in the config+caps messages. Removed from the overlay: the
+Recognition-engine + Voice-engine selectors and the entire voice-clone add/select/remove UI. Dropped the
+now-dead clone-cleaning deps (`imageio-ffmpeg`, `noisereduce`, `nara_wpe`). **Supersedes the 2026-07-05
+"pluggable speech engines" and "voice cloning" entries above (FR-21/FR-22).**
+
 ---
 
 ## 1. Architecture
