@@ -91,6 +91,32 @@ def is_speaking() -> bool:
     return _speaking.is_set()
 
 
+# What the speaker is playing RIGHT NOW — ground truth for the mic's echo handling
+# during barge-in (we KNOW our own output; no need to guess it from the mic input).
+_play_ref = {"audio": None, "sr": 24000, "t0": 0.0}
+
+
+def playback_level() -> float:
+    """RMS of the reply audio at the playhead right now (0.0 when idle/between sentences).
+    Called from the mic thread ~30×/s — cheap (one 100ms slice)."""
+    import time
+    a = _play_ref["audio"]
+    if a is None or not _speaking.is_set():
+        return 0.0
+    try:
+        import numpy as np
+        sr = _play_ref["sr"]
+        pos = int((time.monotonic() - _play_ref["t0"]) * sr)
+        if pos < 0 or pos >= len(a):
+            return 0.0
+        seg = np.asarray(a[pos:pos + int(0.1 * sr)], dtype="float32")
+        if seg.size == 0:
+            return 0.0
+        return float(np.sqrt(np.mean(seg ** 2)))
+    except Exception:
+        return 0.0
+
+
 def busy() -> bool:
     """True while any reply audio is pending — playing, synthesizing, or still queued
     (text OR audio). Used to gate the open mic for the WHOLE reply, with no flicker
@@ -260,6 +286,7 @@ def _play_loop() -> None:
             _synthesizing.clear()            # hand-off complete; busy() now held by _speaking
         config.dlog("[tts] playing sentence")
         try:
+            _play_ref["audio"], _play_ref["sr"], _play_ref["t0"] = audio, sr, time.monotonic()
             sd.play(audio, sr)
             remaining = len(audio) / float(sr) + 0.1
             while remaining > 0:
@@ -268,6 +295,7 @@ def _play_loop() -> None:
                 time.sleep(0.05); remaining -= 0.05
         except Exception as e:
             config.dlog(f"[tts] playback error: {e}")
+        _play_ref["audio"] = None
         _speaking.clear()
         config.dlog("[tts] finished utterance")
         _audio_q.task_done()

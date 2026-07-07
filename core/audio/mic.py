@@ -79,8 +79,30 @@ def _make_vad():
         return None
 
 
+def _make_wake(log):
+    """Acoustic wake model (openWakeWord, ONNX, local). Fed from the SAME frames the
+    listener reads — never a second input stream. None = feature off / dep missing."""
+    if not config.WAKE_ACOUSTIC:
+        return None
+    try:
+        from openwakeword.model import Model
+        try:                                   # ensure the pretrained model file exists
+            from openwakeword.utils import download_models
+            download_models([config.WAKE_MODEL])
+        except Exception:
+            pass
+        m = Model(wakeword_models=[config.WAKE_MODEL], inference_framework="onnx")
+        m.predict(__import__("numpy").zeros(1280, dtype="int16"))   # fail now, not mid-stream
+        log(f"acoustic wake active ({config.WAKE_MODEL}, thr={config.WAKE_THRESHOLD})")
+        return m
+    except Exception as e:
+        log(f"acoustic wake unavailable ({e})")
+        return None
+
+
 class ContinuousListener:
     def __init__(self, on_utterance, is_paused, is_speaking=None, on_barge=None, on_status=None,
+                 on_level=None, on_wake=None,
                  samplerate: int = config.SAMPLE_RATE, silence_ms: int = config.VAD_SILENCE_MS,
                  min_speech_ms: int = config.VAD_MIN_SPEECH_MS, max_utter_ms: int = 15000,
                  preroll_ms: int = config.VAD_PREROLL_MS):
@@ -89,6 +111,8 @@ class ContinuousListener:
         self.is_speaking = is_speaking or (lambda: False)  # assistant producing output (barge window)
         self.on_barge = on_barge or (lambda: None)       # fired the instant a barge-in is detected
         self.on_status = on_status or (lambda _s: None)  # 'lost' / 'recovered' — mic device hot-swap
+        self.on_level = on_level                         # coarse input level ~10Hz (voice-reactive orb)
+        self.on_wake = on_wake                           # acoustic "hey jarvis" (openWakeWord tap)
         self.sr = samplerate
         self.silence_ms = silence_ms
         self.min_speech_ms = min_speech_ms
@@ -147,10 +171,15 @@ class ContinuousListener:
         block = 512                                       # 32ms @16kHz — matches Silero's chunk
         fm = int(round(1000 * block / self.sr))           # frame duration ms (~32)
         preroll = deque(maxlen=max(1, int(self.preroll_ms / fm)))
-        vad = _make_vad()
 
         def log(msg):
             config.dlog(f"[mic] {msg}")
+
+        vad = _make_vad()
+        wake = _make_wake(log) if self.on_wake else None
+        wake_buf = np.zeros(0, dtype="float32")   # accumulates frames to openWakeWord's 1280-sample chunks
+        wake_last = 0.0                           # monotonic time of the last wake fire (debounce)
+        lvl_n, lvl_sent, lvl_t = 0, -1.0, 0.0     # level-stream throttle state
 
         try:
             stream = sd.InputStream(channels=1, samplerate=self.sr, dtype="float32", blocksize=block)
@@ -243,7 +272,44 @@ class ContinuousListener:
                 if self.is_paused():
                     buf, capturing, silence, speech = [], False, 0, 0
                     preroll.clear(); echo_ema = None; barge_ms = 0; in_barge = False
+                    wake_buf = wake_buf[:0]
                     continue
+
+                # Level tap (voice-reactive orb): coarse, throttled to ~10Hz, only on change.
+                if self.on_level is not None and config.MIC_LEVEL_STREAM:
+                    lvl_n += 1
+                    if lvl_n % 3 == 0:                          # every 3rd 32ms frame ≈ 10Hz
+                        import time as _t
+                        lvl = min(1.0, max(0.0, (rms - threshold * 0.5) / 0.12) ** 0.5)
+                        now = _t.monotonic()
+                        if abs(lvl - lvl_sent) > 0.04 or (now - lvl_t) > 0.5:
+                            lvl_sent, lvl_t = lvl, now
+                            try:
+                                self.on_level(round(lvl, 3))
+                            except Exception:
+                                pass
+
+                # Acoustic wake tap: runs even while the assistant speaks (that's its whole
+                # point — the transcript gate is echo-gated then). Debounced 2s.
+                if wake is not None:
+                    wake_buf = np.concatenate([wake_buf, frame])
+                    while wake_buf.shape[0] >= 1280:            # openWakeWord's 80ms chunk
+                        chunk, wake_buf = wake_buf[:1280], wake_buf[1280:]
+                        try:
+                            scores = wake.predict(
+                                (chunk * 32767.0).clip(-32768, 32767).astype("int16"))
+                            score = max(scores.values()) if scores else 0.0
+                        except Exception:
+                            score = 0.0
+                        if score >= config.WAKE_THRESHOLD:
+                            import time as _t
+                            if _t.monotonic() - wake_last > 2.0:
+                                wake_last = _t.monotonic()
+                                log(f"acoustic wake fired (score={score:.2f})")
+                                try:
+                                    self.on_wake()
+                                except Exception as e:
+                                    print(f"[mic] on_wake error: {e}")
 
                 assistant = self.is_speaking() and not in_barge
                 if assistant:
@@ -252,9 +318,21 @@ class ContinuousListener:
                         buf, capturing, silence, speech = [], False, 0, 0
                         preroll.clear(); echo_ema = None; barge_ms = 0
                         continue
-                    # ECHO-AWARE barge detection: user must be clearly louder than the echo
+                    # ECHO-AWARE barge detection: user must be clearly louder than the echo.
+                    # Reference-informed (BARGE_ECHO_REF): we KNOW what the speaker is playing —
+                    # when the playhead is momentarily silent (between words/sentences), whatever
+                    # the mic hears is the USER, so the normal threshold applies; only during
+                    # loud playback do we demand the conservative echo-scaled threshold.
                     echo_ema = rms if echo_ema is None else 0.9 * echo_ema + 0.1 * rms
-                    thr = max(threshold, (echo_ema or 0.0) * config.BARGE_ECHO_FACTOR)
+                    ref = 1.0
+                    if config.BARGE_ECHO_REF:
+                        try:
+                            from core.audio import tts as _tts
+                            ref = _tts.playback_level()
+                        except Exception:
+                            ref = 1.0
+                    thr = (threshold if ref < 0.01
+                           else max(threshold, (echo_ema or 0.0) * config.BARGE_ECHO_FACTOR))
                     barge_ms = barge_ms + fm if (is_speech and rms > thr) else max(0, barge_ms - fm)
                     preroll.append(frame)
                     if barge_ms >= config.BARGE_MIN_MS:

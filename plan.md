@@ -51,7 +51,7 @@ ProjectXY/
     main.py                 # entry: state machine + WebSocket server + turn orchestration
     config.py  trace.py  state.py  telemetry.py   # telemetry.py = optional Langfuse tracing (design §0)
     mcp_actuators.py        # MCP stdio server exposing our Windows actuators (Hermes mode)
-    audio/      { mic.py, stt.py, tts.py, effects.py, wakeword.py }        # vad.py removed
+    audio/      { mic.py, stt.py, tts.py, effects.py }   # vad.py removed; wakeword.py removed 2026-07-07 (acoustic wake = a mic.py frame tap)
     brain/      { client.py, loop.py, tools.py, prompts.py, skills.py, vision.py, hermes_acp.py }
     perception/ { capture.py, screen.py, uia.py, ocr.py }
     actions/    { desktop.py, browser.py, clipboard.py, permissions.py }
@@ -117,9 +117,12 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 - **P2.4 End-to-end task** — a scripted multi-step automation under supervision. *Accept:* completes; kill aborts mid-task.
 
 ### Phase 3 — Learning, polish & UX
-- **P3.1** Wake word ("hey Jarvis", **openWakeWord** — local, keyless; `core/audio/wakeword.py` is
-  written but not yet wired into `main.py`). **P3.2** True barge-in with acoustic echo cancellation
-  (open mic during TTS).
+- **P3.1** Wake word ✅ *(shipped 2026-07-07 — openWakeWord `hey_jarvis` as a frame tap inside
+  `mic.ContinuousListener`; acts during TTS playback; design §0)*. **P3.2** Barge-in during TTS:
+  echo-aware + **reference-informed** *(2026-07-07: `tts.playback_level()` ground truth — normal
+  threshold in playback gaps, echo-scaled only while the speaker is loud; `BARGE_ECHO_REF`)*.
+  Full adaptive AEC (NLMS against the playback reference) stays deferred: a mistuned filter
+  corrupts STT input for every turn, and it can't be validated headlessly.
 - **P3.3 Memory system** ✅ *(shipped 2026-07-05 — `design.md` §12 + §0)* — four stores (facts /
   sessions / skills / **lessons**) so the agent learns from its own tasks and doesn't repeat
   mistakes. **M1** foundation (tables + FTS5 + `remember`/`recall` + session summaries) ✅ → **M2**

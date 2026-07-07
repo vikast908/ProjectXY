@@ -213,17 +213,17 @@ class Store:
     def session_turns(self, session_id: int) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT role, text FROM turns WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
-        return [{"role": r["role"], "text": r["text"]} for r in rows]
+                "SELECT role, text, ts FROM turns WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
+        return [{"role": r["role"], "text": r["text"], "ts": r["ts"]} for r in rows]
 
     def recent_turns(self, session_id: Optional[int], limit: int = 40) -> list[dict]:
         if session_id is None:
             return []
         with self._lock:
             rows = self.conn.execute(
-                "SELECT role, text FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?",
+                "SELECT role, text, ts FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?",
                 (session_id, limit)).fetchall()
-        return [{"role": r["role"], "text": r["text"]} for r in reversed(rows)]
+        return [{"role": r["role"], "text": r["text"], "ts": r["ts"]} for r in reversed(rows)]
 
     def search_turns(self, query: str, limit: int = 6) -> list[dict]:
         """Episodic recall over ALL past turns. FTS5 when available, else LIKE."""

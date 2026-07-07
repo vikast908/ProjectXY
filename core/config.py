@@ -131,6 +131,12 @@ VOICE_STOP = os.environ.get("PROJECTXY_VOICE_STOP", "1") != "0"
 BARGE_IN = os.environ.get("PROJECTXY_BARGE_IN", "1") != "0"
 BARGE_MIN_MS = int(os.environ.get("PROJECTXY_BARGE_MIN_MS", "500"))
 BARGE_ECHO_FACTOR = float(os.environ.get("PROJECTXY_BARGE_ECHO_FACTOR", "2.5"))
+# Reference-informed barge (speaker echo, without headphones): the mic consults
+# tts.playback_level() — the KNOWN output at the playhead — and drops to the normal
+# speech threshold whenever the speaker is momentarily silent (between words/sentences).
+# Speech during those gaps is the USER, not echo. Not full AEC (still deferred): during
+# LOUD playback the conservative echo-factor threshold still applies.
+BARGE_ECHO_REF = os.environ.get("PROJECTXY_BARGE_ECHO_REF", "1") != "0"
 # If the open mic's input stream dies mid-session (headset unplug / Bluetooth switch), try to
 # reopen it (with a device re-scan) instead of silently going deaf while the orb says "listening".
 MIC_RECOVER = os.environ.get("PROJECTXY_MIC_RECOVER", "1") != "0"
@@ -159,11 +165,14 @@ DUCK_FACTOR = float(os.environ.get("PROJECTXY_DUCK_FACTOR", "0.3"))   # others' 
 PROGRESS_SPEECH_S = float(os.environ.get("PROJECTXY_PROGRESS_S", "12"))
 
 # --- TTS voice / accent / speed / effect (design §7) ---
-# Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English).
+# Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English,
+# h=Hindi — tts._get_pipeline caches one KPipeline per language).
 TTS_VOICE = os.environ.get("PROJECTXY_TTS_VOICE", "af_heart")
 TTS_SPEED = float(os.environ.get("PROJECTXY_TTS_SPEED", "1.0"))     # 0.5–2.0, Kokoro-native
 TTS_EFFECT = os.environ.get("PROJECTXY_TTS_EFFECT", "none")        # see core.audio.effects.CATALOG
-# Curated, offline-verified Kokoro voices across US & UK accents (id, label).
+# Curated, offline-verified Kokoro voices — US & UK English + Hindi (id, label).
+# Hindi verified 2026-07-07: lang 'h' synthesizes Devanagari AND English text (accented);
+# no extra deps needed. Voices download once on first use.
 VOICE_CATALOG = [
     ("af_heart", "Heart — US female"), ("af_bella", "Bella — US female"),
     ("af_nicole", "Nicole — US female · soft"), ("af_aoede", "Aoede — US female"),
@@ -175,6 +184,8 @@ VOICE_CATALOG = [
     ("bf_alice", "Alice — UK female"),
     ("bm_george", "George — UK male"), ("bm_lewis", "Lewis — UK male"),
     ("bm_daniel", "Daniel — UK male"), ("bm_fable", "Fable — UK male"),
+    ("hf_alpha", "Alpha — Hindi female"), ("hf_beta", "Beta — Hindi female"),
+    ("hm_omega", "Omega — Hindi male"), ("hm_psi", "Psi — Hindi male"),
 ]
 
 # --- memory (design §12: facts / episodic / skills / lessons) ---
@@ -222,9 +233,21 @@ if os.environ.get("PROJECTXY_HERMES_ACTUATORS", "0") == "1":
         "env": [],
     }]
 
-# --- wake word (phase 3) — openWakeWord (open source, local, no key) ---
+# --- wake word — openWakeWord (open source, local, no key) ---
 WAKE_MODEL = os.environ.get("PROJECTXY_WAKE_MODEL", "hey_jarvis")
 WAKE_THRESHOLD = float(os.environ.get("PROJECTXY_WAKE_THRESHOLD", "0.5"))
+# Acoustic wake detection runs INSIDE the open-mic listener thread (a frame tap — never a
+# second mic stream, which would fight the listener for the device). Its unique value is
+# hearing "hey jarvis" WHILE THE ASSISTANT SPEAKS: the transcript gate is echo-gated then,
+# so without this only a sustained barge-in could interrupt. No-op if openwakeword isn't
+# installed; needs live tuning like all mic-side behavior.
+WAKE_ACOUSTIC = os.environ.get("PROJECTXY_WAKE_ACOUSTIC", "1") != "0"
+
+# --- mic level stream (voice-reactive orb) ---
+# While the open mic runs, broadcast a coarse input level (WS {type:"level"}, ~10Hz, local
+# only) so the orb visibly reacts to the user's voice instead of sitting at a flat
+# "listening" intensity. Costs one tiny JSON message per ~100ms; 0 disables.
+MIC_LEVEL_STREAM = os.environ.get("PROJECTXY_MIC_LEVEL", "1") != "0"
 
 
 def missing_key() -> bool:

@@ -56,17 +56,21 @@ Shipped:
 - **`skills/help.md`**: curated "what can you do" answer with honest limits.
 
 **Remaining deferrals / honest gaps:**
-- **Acoustic wake model** (openWakeWord `hey_jarvis`): `core/audio/wakeword.py` is written but NOT wired
-  into `main.py`. The shipped attention gate is transcript-based (STT-side, not audio-side). An acoustic
-  model would catch "Jarvis" during TTS playback (currently impossible without an open mic). Low priority
-  unless false-trigger rate becomes a problem.
+- **Acoustic wake model — ✅ WIRED 2026-07-07** (design.md §0): openWakeWord runs as a frame tap
+  inside `mic.ContinuousListener` (no second input stream), acts only during TTS playback (the case
+  the transcript gate can't hear), `config.WAKE_ACOUSTIC`. `core/audio/wakeword.py` was REMOVED
+  2026-07-07 (its standalone class opened a second input stream — the mic tap is the live path).
+  Threshold (`WAKE_THRESHOLD=0.5`) still needs live tuning; watch trace kind `wake_acoustic`.
 - **GPU OCR**: still CPU (`onnxruntime` CUDA EP version conflicts with STT stack); the Speculative
   Perception Cache already removes most of the cost, so this remains deferred.
 - **Log rotation keeps only one generation** (`projectxy.log` + `.1`): sufficient for now; a proper
   rotating handler can follow if logs grow unmanageable.
-- **Barge-in during TTS with the mic closed**: in `"smart"` mode the mic is gated while TTS plays
-  (old behavior); barge-in (`BARGE_IN`) works but is best with headphones to avoid self-trigger.
-  Real acoustic echo cancellation remains Phase 3.
+- **Barge-in without headphones — improved 2026-07-07** (`config.BARGE_ECHO_REF`, design §0):
+  reference-informed — `tts.playback_level()` gives the mic the KNOWN speaker output, so it uses the
+  normal speech threshold in playback gaps (between words/sentences) and the echo-scaled threshold only
+  during loud playback. Works in gaps without headphones. **Full adaptive AEC (NLMS against the playback
+  reference) remains deferred** — a mistuned filter corrupts STT for every turn and can't be validated
+  headlessly.
 
 ## Task-reliability & memory upgrades — ✅ SHIPPED 2026-07-05 (Tiers 1–4; see design.md §0)
 
@@ -117,11 +121,12 @@ for real desktop tasks (screenshot-describe, open-app). Reversible; the local Br
 
 ## Voice output — ✅ SHIPPED 2026-07-05 (design §7, FR-19)
 
-Selectable **voice & accent** (18 US/UK Kokoro voices, m/f), **speed**, and local numpy **effects**
-(deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper) — panel pickers,
-persisted, live preview; applies in local and Hermes mode. **Deferred:** more languages (need `misaki`
-language extensions), and optional cloud engines (Edge free / ElevenLabs) for hundreds more voices —
-declined for now to stay local-first.
+Selectable **voice & accent** (22 Kokoro voices: 18 US/UK English m/f + **4 Hindi** m/f, added
+2026-07-07), **speed**, and local numpy **effects** (deep, chipmunk, echo, reverb, robot, telephone,
+drama, horror, radio, whisper) — panel pickers, persisted, live preview; applies in local and Hermes
+mode. **Hindi shipped** with NO new deps (Kokoro lang `h`; verified offline synth of Devanagari +
+accented English). **Still deferred:** more languages beyond Hindi (need `misaki` language extensions),
+and optional cloud engines (Edge free / ElevenLabs) for hundreds more voices — declined to stay local-first.
 
 ## Pluggable speech engines + voice cloning — ❌ REMOVED 2026-07-06 (was FR-21/FR-22; design §0)
 
@@ -129,8 +134,8 @@ Shipped 2026-07-05, **reverted 2026-07-06**: the alternative STT/TTS engines + v
 isolated GPU worker venvs that **hung and hogged the GPU** (orphaned workers kept a device pinned). Now
 **STT = faster-whisper only** (device-selectable: GPU large-v3-turbo via CTranslate2 / CPU distil-small.en)
 and **TTS = Kokoro only** (voice/accent/speed/effect still configurable). Voice cloning went with the
-removed TTS engine. **Deferred (still open):** Hindi/other-language TTS (Kokoro has Hindi voices — wire a
-language route).
+removed TTS engine. **Hindi TTS — ✅ SHIPPED 2026-07-07** (Kokoro lang `h`, 4 voices, no new deps;
+design §0). Other-language TTS beyond Hindi still needs `misaki` language extensions.
 
 ## Near-term
 

@@ -27,14 +27,22 @@ def main() -> None:
         return
     rows = [json.loads(ln) for ln in PATH.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
-    turns: dict[int, list] = {}
+    # Segment events into turn blocks in FILE (wall-clock append) order. The per-turn
+    # counter (trace._turn) resets to 0 when the core restarts and only ever increments
+    # within a run, so grouping by turn NUMBER and sorting by it would surface a stale
+    # pre-restart turn (e.g. yesterday's turn 138 outranks today's turn 14) and even merge
+    # two different turns that share a number across restarts. Start a new block at each
+    # turn_start event or whenever the turn id changes.
+    blocks: list[tuple[int, list]] = []
     for r in rows:
-        turns.setdefault(r.get("turn", 0), []).append(r)
-    ids = sorted(turns)
+        tid = r.get("turn", 0)
+        if not blocks or r.get("kind") == "turn_start" or blocks[-1][0] != tid:
+            blocks.append((tid, []))
+        blocks[-1][1].append(r)
     if errors_only:
-        ids = [t for t in ids if any(e["kind"] in ("error", "turn_error") for e in turns[t])]
-    for tid in ids[-n:]:
-        _print_turn(tid, turns[tid])
+        blocks = [b for b in blocks if any(e["kind"] in ("error", "turn_error") for e in b[1])]
+    for tid, events in blocks[-n:]:
+        _print_turn(tid, events)
 
 
 def _print_turn(tid: int, events: list) -> None:

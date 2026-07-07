@@ -1,5 +1,5 @@
 // Orb window — a WebGL ambient "presence", driven by agent state. Voice + state only;
-// it never shows text. Single-click = talk, right/double-click = panel.
+// it never shows text. Single-click = talk (instant), right-click = panel.
 // Multiple switchable designs (set from the panel → core → 'orb' message).
 
 const WS_URL = 'ws://127.0.0.1:8765';
@@ -9,11 +9,14 @@ const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, 
 const VERT = `attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }`;
 
 // Shared GLSL header: uniforms + hue/noise helpers, prepended to every design.
+// uSat desaturates ALL designs through hue2rgb (offline = true grey, not dim red).
 const HEAD = `
 precision highp float;
 uniform vec2 iResolution; uniform float iTime; uniform float uHue; uniform float uIntensity;
+uniform float uSat;
 vec3 hue2rgb(float h){ h=h/360.0; vec3 k=vec3(3.0,2.0,1.0)/3.0;
-  vec3 p=abs(fract(vec3(h)+k)*6.0-3.0); return clamp(p-1.0,0.0,1.0); }
+  vec3 p=abs(fract(vec3(h)+k)*6.0-3.0); vec3 c=clamp(p-1.0,0.0,1.0);
+  return mix(vec3(0.55), c, uSat); }
 float hash(vec2 p){ return fract(sin(dot(p, vec2(41.3,289.1)))*43758.5453); }
 float noise(vec2 p){ vec2 i=floor(p), f=fract(p);
   float a=hash(i), b=hash(i+vec2(1.0,0.0)), c=hash(i+vec2(0.0,1.0)), d=hash(i+vec2(1.0,1.0));
@@ -309,7 +312,7 @@ gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STAT
 gl.enable(gl.BLEND);
 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-let prog = null, uRes, uTime, uHue, uInt, design = 'plasma';
+let prog = null, uRes, uTime, uHue, uInt, uSatLoc, design = 'plasma';
 function setDesign(name) {
   const frag = SHADERS[name] || SHADERS.plasma;
   const p = gl.createProgram();
@@ -326,6 +329,7 @@ function setDesign(name) {
   uTime = gl.getUniformLocation(p, 'iTime');
   uHue = gl.getUniformLocation(p, 'uHue');
   uInt = gl.getUniformLocation(p, 'uIntensity');
+  uSatLoc = gl.getUniformLocation(p, 'uSat');
   if (prog) gl.deleteProgram(prog);
   prog = p; design = SHADERS[name] ? name : 'plasma';
 }
@@ -342,12 +346,18 @@ window.addEventListener('resize', resize); resize();
 // ---- state → orb look ----
 let agentState = 'off', speaking = false, recording = false, special = null;
 let hue = 180, intensity = 0.32, tHue = 180, tInt = 0.32;
+let sat = 1.0, tSat = 1.0;    // uSat: offline desaturates to true grey (not "dim red")
 let userHue = null;   // null = auto (state-reactive color); a number = user-picked fixed hue
+// Local, instant feedback — none of these wait on a core round-trip:
+let hover = false, hoverEnv = 0;   // pointer over the disc → slight lift
+let flash = 0;                     // press / heard pulse → decaying brightness spike
+let micLevel = 0, lvlEnv = 0;      // live input level (WS "level") → voice-reactive breathing
 
 function retarget() {
   // Core unreachable: the orb must not keep animating as if all is well — go grey/dim
   // so a dead core is VISIBLE (it silently reconnects and recolors when the core is back).
-  if (offline) { tHue = 0; tInt = 0.04; return; }
+  tSat = offline ? 0.0 : 1.0;
+  if (offline) { tHue = 0; tInt = 0.08; return; }
   if (special === 'preview') { tHue = 35; tInt = 0.85; }
   else if (speaking) { tHue = 168; tInt = 0.9; }
   else if (agentState === 'active') { tHue = 255; tInt = 0.7; }   // thinking
@@ -360,22 +370,42 @@ function retarget() {
 }
 
 const t0 = performance.now();
+let lastFrame = t0, rafId = null;
 function frame(now) {
   const time = (now - t0) / 1000;
-  hue += (tHue - hue) * 0.08;
-  intensity += (tInt - intensity) * 0.08;
+  // Time-based smoothing (λ=5/s ≈ the old 0.08/frame at 60fps) — a per-frame constant made
+  // state transitions run 2.4× faster on a 144Hz display than on 60Hz.
+  const dt = Math.min((now - lastFrame) / 1000, 0.1); lastFrame = now;
+  const k = 1 - Math.exp(-5.0 * dt);
+  const dh = ((tHue - hue + 540) % 360) - 180;   // shortest path around the hue wheel
+  hue = (hue + dh * k + 360) % 360;
+  intensity += (tInt - intensity) * k;
+  sat += (tSat - sat) * k;
+  // Voice-reactive envelope: fast attack (take the level immediately), slow release —
+  // the classic VU behavior that makes "it hears me" visceral instead of a flat glow.
+  lvlEnv = Math.max(micLevel, lvlEnv * Math.exp(-2.5 * dt));
+  hoverEnv += ((hover ? 1 : 0) - hoverEnv) * (1 - Math.exp(-12 * dt));
+  flash *= Math.exp(-5.0 * dt);
   let disp = intensity;
+  if (recording && !speaking) disp = intensity * (0.45 + 0.55 * lvlEnv);   // breathe with the voice
   if (speaking) disp = Math.min(1.0, intensity + 0.12 * Math.sin(time * 9.0));
+  disp = Math.min(1.0, disp + hoverEnv * 0.08 + flash * 0.4);
   gl.uniform2f(uRes, canvas.width, canvas.height);
   gl.uniform1f(uTime, time);
   gl.uniform1f(uHue, hue);
   gl.uniform1f(uInt, disp);
+  gl.uniform1f(uSatLoc, sat);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  requestAnimationFrame(frame);
+  rafId = requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+rafId = requestAnimationFrame(frame);
+// Never render an invisible orb — an always-on app shouldn't burn GPU while hidden.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; } }
+  else if (rafId === null) { lastFrame = performance.now(); rafId = requestAnimationFrame(frame); }
+});
 
 // ---- websocket ----
 let ws = null, offline = false, offlineTimer = null;
@@ -393,8 +423,10 @@ function connect() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'state') agentState = m.state;
-    else if (m.type === 'recording') recording = m.on;
+    else if (m.type === 'recording') { recording = m.on; if (!m.on) { micLevel = 0; lvlEnv = 0; } }
     else if (m.type === 'speaking') speaking = m.on;
+    else if (m.type === 'level') { micLevel = Number(m.value) || 0; return; }   // ~10Hz, no retarget
+    else if (m.type === 'heard') { flash = Math.max(flash, m.addressed ? 0.5 : 0.3); return; }
     else if (m.type === 'orb') setDesign(m.value);          // design switch
     else if (m.type === 'orb_color') {                      // 'auto' or a hue 0-360
       userHue = (m.value === 'auto' || m.value == null) ? null : Number(m.value);
@@ -410,25 +442,61 @@ function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stri
 connect();
 
 // ---- interactions ----
-let clickTimer = null;
+// Single-click talks INSTANTLY — this is the product's most frequent gesture, and the old
+// 220ms double-click disambiguation window taxed every one of them. The panel moved to
+// right-click / tray / Ctrl+Alt+O. A rapid second click (old double-click habit) is
+// swallowed so the mic doesn't chirp on-then-off.
+let lastClick = 0, suppressClick = false;
 canvas.addEventListener('click', () => {
-  if (clickTimer) return;
-  clickTimer = setTimeout(() => { clickTimer = null; send({ type: 'listen_toggle' }); }, 220);
-});
-canvas.addEventListener('dblclick', () => {
-  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
-  window.overlay.toggleApp();
+  if (suppressClick) { suppressClick = false; return; }   // the "click" was a drag release
+  const now = performance.now();
+  if (now - lastClick < 300) return;
+  lastClick = now;
+  send({ type: 'listen_toggle' });
 });
 canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); window.overlay.toggleApp(); });
 
-// click-through everywhere except over the orb disc (keeps your screen usable)
+// Press feedback is LOCAL and immediate — the state color change waits on a core
+// round-trip, so without this a click on a busy/offline core looks like a dead click.
+canvas.addEventListener('mousedown', (e) => { if (e.button === 0) flash = Math.max(flash, 0.6); });
+
+// Drag to reposition (5px threshold separates it from click-to-talk). Screen coords stay
+// valid while the window moves under the cursor; the release click is suppressed.
+let dragFrom = null, dragging = false;
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  suppressClick = false;   // a stale suppress (drag released off-canvas → no click event) must not eat this press
+  dragFrom = { x: e.screenX, y: e.screenY };
+  dragging = false;
+});
+window.addEventListener('mousemove', (e) => {
+  if (dragFrom && (e.buttons & 1)) {
+    const dx = e.screenX - dragFrom.x, dy = e.screenY - dragFrom.y;
+    if (!dragging && Math.hypot(dx, dy) > 5) dragging = true;
+    if (dragging && (dx || dy)) {
+      window.overlay.orbDrag(dx, dy);
+      dragFrom = { x: e.screenX, y: e.screenY };
+    }
+  }
+});
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 0) return;
+  if (dragging) { suppressClick = true; window.overlay.orbDragEnd(); }
+  dragFrom = null; dragging = false;
+});
+
+// click-through everywhere except over the orb disc (keeps your screen usable);
+// the same hit-test drives the hover lift.
 let through = true;
 window.addEventListener('mousemove', (e) => {
   const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   const over = Math.hypot(e.clientX - cx, e.clientY - cy) < Math.min(cx, cy) * 0.92;
+  hover = over || dragging;
+  if (dragging) return;                       // never re-enable click-through mid-drag
   if (over && through) { through = false; window.overlay.setClickThrough(false); }
   else if (!over && !through) { through = true; window.overlay.setClickThrough(true); }
 });
+window.addEventListener('mouseout', () => { if (!dragging) hover = false; });
 
 window.overlay.onHotkey((name) => {
   if (name === 'talk') send({ type: 'listen_toggle' });

@@ -22,14 +22,24 @@ function connect() {
   ws = new WebSocket(WS_URL);
   ws.onopen = () => {
     $('conn').textContent = 'online'; $('conn').className = 'conn on';
+    document.body.classList.remove('offline');
     send({ type: 'get_history' });          // belt-and-suspenders: don't rely on connect race
     send({ type: 'get_config' });
     send({ type: 'list_sessions' });
   };
-  ws.onclose = () => { $('conn').textContent = 'offline'; $('conn').className = 'conn off'; setTimeout(connect, 1000); };
+  ws.onclose = () => {
+    $('conn').textContent = 'offline'; $('conn').className = 'conn off';
+    document.body.classList.add('offline');          // dims the composer's action buttons
+    setTimeout(connect, 1000);
+  };
   ws.onmessage = (e) => handle(JSON.parse(e.data));
 }
-function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
+// Returns whether the message actually left — callers that must not lose user input
+// (the composer) check it instead of silently dropping into a closed socket.
+function send(o) {
+  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(o)); return true; }
+  return false;
+}
 
 function handle(m) {
   switch (m.type) {
@@ -58,6 +68,9 @@ function handle(m) {
     case 'action': addSystem(`${m.status}: ${m.desc}`, m.status); break;
     case 'confirm_request': onConfirm(m); break;
     case 'heard': showHeard(m); break;          // open-mic speech (incl. ignored/unaddressed)
+    case 'search_results':                      // content hits for the sidebar search (FTS5)
+      if (m.q === $('search').value.trim()) { contentHits = new Set(m.ids || []); renderSessions(); }
+      break;
     case 'ready': addSystem('ready — models warmed', 'done'); break;
   }
 }
@@ -65,23 +78,38 @@ function handle(m) {
 // Transient toast for what the open mic heard but did NOT act on (attention gate) —
 // keeps trust ("did it hear me?") without polluting the chat history.
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-let heardTimer = null, heardHideTimer = null;
-function showHeard(m) {
+// The toast stays in the DOM; .show drives opacity+transform (CSS owns enter/exit timing —
+// the old display+opacity-in-one-frame pattern skipped the transition and snapped in).
+let heardTimer = null;
+function showToast(html, addressed) {
   const el = $('heardtoast');
-  clearTimeout(heardTimer); clearTimeout(heardHideTimer);
-  el.hidden = false;
-  el.classList.toggle('addressed', !!m.addressed);
-  el.innerHTML = m.addressed
+  clearTimeout(heardTimer);
+  el.classList.toggle('addressed', !!addressed);
+  el.innerHTML = html;
+  el.classList.add('show');
+  heardTimer = setTimeout(() => el.classList.remove('show'), 3500);
+}
+function showHeard(m) {
+  showToast(m.addressed
     ? `<span class="ht-ico">🎙</span><span>“${esc(m.text)}”</span>`
-    : `<span class="ht-ico">🔇</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`;
-  el.style.opacity = '1';
-  heardTimer = setTimeout(() => {
-    el.style.opacity = '0';
-    heardHideTimer = setTimeout(() => { el.hidden = true; }, 450);
-  }, 3500);
+    : `<span class="ht-ico">🔇</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`,
+    m.addressed);
 }
 
 // ---- state → UI ----
+// Blur-crossfade a small text change (statepill label, copy glyph) — an instant glyph swap
+// reads as two states snapping; 90ms of blur bridges them into one object transforming.
+// Retargetable: a second swap mid-flight just updates the destination.
+function swapText(el, next) {
+  if (el.textContent === next && el._swapTo == null) return;
+  el._swapTo = next;
+  if (el._swapT) return;
+  el.classList.add('swapping');
+  el._swapT = setTimeout(() => {
+    el.textContent = el._swapTo; el._swapTo = null; el._swapT = null;
+    el.classList.remove('swapping');
+  }, 90);
+}
 function updateUI() {
   const pill = $('statepill');
   let label = 'Idle', cls = 'idle';
@@ -89,7 +117,7 @@ function updateUI() {
   else if (agentState === 'active') { label = 'Thinking'; cls = 'thinking'; }
   else if (listening) { label = 'Listening'; cls = 'listening'; }
   else if (agentState === 'paused') { label = 'Paused'; cls = 'paused'; }
-  pill.textContent = label; pill.className = 'statepill ' + cls;
+  swapText(pill, label); pill.className = 'statepill ' + cls;
 
   const lb = $('listen');
   $('listen-label').textContent = listening ? 'Listening' : 'Listen';
@@ -102,20 +130,28 @@ function updateUI() {
 // ---- chat rendering ----
 const chat = () => $('chat');
 const scroll = () => { chat().scrollTop = chat().scrollHeight; };
+// Stick-to-bottom, not scroll-hijack: capture BEFORE appending (appending grows scrollHeight,
+// which would make an at-bottom reader look scrolled-up). A user reading an earlier answer
+// mid-stream must not be yanked down on every delta.
+const nearBottom = () => { const c = chat(); return c.scrollHeight - c.scrollTop - c.clientHeight < 48; };
 function refreshEmpty() { $('empty').classList.toggle('hidden', chat().children.length > 0); }
 
 // A message bubble = text span + a hover "copy" button (FR-12). curAssistant
 // points at the SPAN so streamed deltas append without clobbering the button.
-function makeMsg(role, text) {
-  const d = document.createElement('div'); d.className = 'msg ' + role;
+// noAnim marks bulk-rendered history so the entrance animation only ever means "new".
+// ts (epoch seconds) becomes a hover tooltip — history carries the stored turn time,
+// live messages their arrival time.
+function makeMsg(role, text, noAnim, ts) {
+  const d = document.createElement('div'); d.className = 'msg ' + role + (noAnim ? ' no-anim' : '');
+  if (ts) d.title = fmtTime(ts);
   const s = document.createElement('span'); s.className = 'msg-text'; s.textContent = text;
   d.appendChild(s);
   const b = document.createElement('button'); b.className = 'copy'; b.title = 'Copy'; b.textContent = '⧉';
   b.onclick = (ev) => {
     ev.stopPropagation();
     window.overlay.copyText(s.textContent);
-    b.textContent = '✓'; b.classList.add('did');
-    setTimeout(() => { b.textContent = '⧉'; b.classList.remove('did'); }, 900);
+    swapText(b, '✓'); b.classList.add('did');
+    setTimeout(() => { swapText(b, '⧉'); b.classList.remove('did'); }, 900);
   };
   d.appendChild(b);
   return { d, s };
@@ -126,23 +162,32 @@ function makeMsg(role, text) {
 function addMsg(role, text) {
   if (viewing !== null) return;
   if (role === 'user') curAssistant = null;
-  const { d, s } = makeMsg(role, text);
+  const stick = role === 'user' || nearBottom();   // your own send always follows to the bottom
+  const { d, s } = makeMsg(role, text, false, Date.now() / 1000);
   chat().appendChild(d);
   if (role === 'assistant') curAssistant = s;
-  refreshEmpty(); scroll();
+  refreshEmpty(); if (stick) scroll();
 }
-function appendAssistant(t) { if (viewing !== null) return; if (!curAssistant) addMsg('assistant', ''); curAssistant.textContent += t; refreshEmpty(); scroll(); }
+function appendAssistant(t) {
+  if (viewing !== null) return;
+  if (!curAssistant) addMsg('assistant', '');
+  const stick = nearBottom();
+  curAssistant.textContent += t;
+  refreshEmpty(); if (stick) scroll();
+}
 function finalizeAssistant(t) { if (viewing !== null) return; if (curAssistant && !curAssistant.textContent.trim() && t) curAssistant.textContent = t; curAssistant = null; }
 function addSystem(text, kind) {
   if (viewing !== null) return;
   if (kind) { addActivity(text, kind); return; }   // action-status lines collapse into one block
+  const stick = nearBottom();
   const d = document.createElement('div'); d.className = 'msg system'; d.textContent = text;
-  chat().appendChild(d); refreshEmpty(); scroll();
+  chat().appendChild(d); refreshEmpty(); if (stick) scroll();
 }
 // Consecutive action lines ("running: …", "done: …") used to spam the chat one centered
 // line each. They now collapse into ONE quiet pill — latest step + a count — that expands
 // to the full step list on click. Any normal message ends the group; the next task starts a new one.
 function addActivity(text, kind) {
+  const stick = nearBottom();
   let g = chat().lastElementChild;
   if (!g || !g.classList.contains('activity')) {
     g = document.createElement('div'); g.className = 'activity';
@@ -174,11 +219,11 @@ function addActivity(text, kind) {
   g.classList.toggle('done', TERMINAL.includes(kind));
   g.classList.toggle('error', FAIL.includes(kind));
   g.querySelector('.adone').textContent = FAIL.includes(kind) ? '✗' : '✓';
-  refreshEmpty(); scroll();
+  refreshEmpty(); if (stick) scroll();
 }
 function renderTurns(turns) {
   chat().innerHTML = ''; curAssistant = null;
-  for (const t of turns) chat().appendChild(makeMsg(t.role, t.text).d);
+  for (const t of turns) chat().appendChild(makeMsg(t.role, t.text, true, t.ts).d);   // bulk: no entrance replay
   refreshEmpty(); scroll();
 }
 
@@ -198,7 +243,10 @@ function fmtTime(sec) {
 function renderSessions() {
   const box = $('sessions'); box.innerHTML = '';
   const q = ($('search').value || '').toLowerCase().trim();
-  const list = sessionsList.filter((s) => !q || (s.title || '').toLowerCase().includes(q));
+  // Title match is instant; contentHits arrives async from the core's FTS5 over all turns,
+  // so searching finds the conversation where something was SAID, not just its title.
+  const list = sessionsList.filter((s) => !q || (s.title || '').toLowerCase().includes(q)
+                                             || contentHits.has(s.id));
   const shown = (viewing === null) ? activeId : viewing;   // which one is on screen now
   if (!list.length) {
     const e = document.createElement('div'); e.className = 'sessions-empty';
@@ -216,7 +264,13 @@ function renderSessions() {
     mt.textContent = `${fmtTime(s.last_ts)} · ${s.count} msg`; d.appendChild(mt);
     const del = document.createElement('button'); del.className = 'sess-del'; del.textContent = '✕';
     del.title = 'Delete'; del.setAttribute('aria-label', 'Delete conversation');
-    del.onclick = (ev) => { ev.stopPropagation(); if (confirm('Delete this conversation permanently?')) send({ type: 'delete_session', id: s.id }); };
+    del.onclick = async (ev) => {
+      ev.stopPropagation();
+      if (await uiConfirm({ title: 'Delete conversation', danger: true,
+                            question: `Delete “${s.title}” permanently?`,
+                            allowLabel: 'Delete', denyLabel: 'Cancel' }))
+        send({ type: 'delete_session', id: s.id });
+    };
     d.appendChild(del);
     d.onclick = () => openSession(s.id);
     d.onkeydown = (ev) => {
@@ -349,15 +403,33 @@ function renderCaps(m) {
     `<span class="cap ${v ? 'on' : 'off'}">${v ? '✓' : '○'} ${k}</span>`).join('');
 }
 
-// ---- confirm ----
-function onConfirm(m) {
-  confirmId = m.id; $('confirm-q').textContent = m.question;
-  $('confirm-title').textContent = m.danger ? '⚠ Dangerous action' : 'Confirm action';
-  $('confirm-hint').classList.toggle('hidden', !listening);   // voice yes/no works with the mic open
-  $('confirm').classList.toggle('danger', !!m.danger);
+// ---- confirm (one modal, two callers) ----
+// Core-driven confirms (tool safety gate) and local UI confirms share the same in-app
+// modal — native confirm() broke the app's visual identity at its most sensitive moments
+// and blocked the renderer. Core confirms always win the slot.
+let localConfirmCb = null;
+function openConfirm({ title, question, danger, voiceHint, allowLabel, denyLabel }) {
+  $('confirm-q').textContent = question;
+  $('confirm-title').textContent = title || (danger ? '⚠ Dangerous action' : 'Confirm action');
+  $('confirm-allow').textContent = allowLabel || 'Allow';
+  $('confirm-deny').textContent = denyLabel || 'Deny';
+  $('confirm-hint').classList.toggle('hidden', !voiceHint);
+  $('confirm').classList.toggle('danger', !!danger);
   $('confirm').classList.remove('hidden');
-  window.overlay.showApp();
   $('confirm-deny').focus();                 // safe default focused (design §10.6)
+}
+function onConfirm(m) {                      // core-driven (tool gate)
+  if (localConfirmCb) { const cb = localConfirmCb; localConfirmCb = null; cb(false); }
+  confirmId = m.id;
+  openConfirm({ question: m.question, danger: m.danger, voiceHint: listening });
+  window.overlay.showApp();
+}
+function uiConfirm(opts) {                   // local (in-app) — replaces native confirm()
+  return new Promise((resolve) => {
+    if (confirmId != null) { resolve(false); return; }   // never fight a core confirm
+    localConfirmCb = resolve;
+    openConfirm(opts);
+  });
 }
 // Minimal focus trap for the confirm modal: Tab cycles Deny⇄Allow, Escape = deny.
 $('confirm').addEventListener('keydown', (ev) => {
@@ -368,17 +440,22 @@ $('confirm').addEventListener('keydown', (ev) => {
   }
 });
 function answerConfirm(allow) {
-  if (confirmId == null) return;
-  send({ type: 'confirm_response', id: confirmId, allow });
-  confirmId = null; $('confirm').classList.add('hidden');
+  if (confirmId == null && !localConfirmCb) return;
+  if (confirmId != null) { send({ type: 'confirm_response', id: confirmId, allow }); confirmId = null; }
+  if (localConfirmCb) { const cb = localConfirmCb; localConfirmCb = null; cb(allow); }
+  $('confirm').classList.add('hidden');
 }
 
 // ---- controls ----
 // Typed input — same turn path as voice (core WS "text"; barge-in guarded there).
+// Offline, the text STAYS in the box with a visible notice — never silently swallowed.
 function sendTyped() {
   const v = $('typebox').value.trim();
   if (!v) return;
-  send({ type: 'text', text: v });
+  if (!send({ type: 'text', text: v })) {
+    showToast('<span class="ht-ico">⚠</span><span>Offline — Jarvis isn’t running, so this wasn’t sent. Your text is kept below.</span>');
+    return;
+  }
   $('typebox').value = '';
 }
 $('sendbtn').onclick = sendTyped;
@@ -396,7 +473,17 @@ function showPage(id) {
   $('gear').classList.toggle('active', id === 'settings');
   $('membtn').classList.toggle('active', id === 'memory');
   if (id === 'memory') send({ type: 'get_memory' });
+  if (!id) focusTypebox();          // back to chat → hands land in the composer
 }
+// Focus the composer whenever the panel surfaces with nothing else demanding focus —
+// opening the panel almost always means "type something" (invisible-detail default).
+function focusTypebox() {
+  const busy = !$('settings').classList.contains('hidden') || !$('memory').classList.contains('hidden')
+            || !$('confirm').classList.contains('hidden');
+  if (!busy && (document.activeElement === document.body || document.activeElement === null))
+    $('typebox').focus();
+}
+window.addEventListener('focus', focusTypebox);
 $('gear').onclick = () => showPage($('settings').classList.contains('hidden') ? 'settings' : null);
 $('settingsclose').onclick = () => showPage(null);
 $('memoryclose').onclick = () => showPage(null);
@@ -419,18 +506,32 @@ window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // s
 $('membtn').onclick = () => showPage($('memory').classList.contains('hidden') ? 'memory' : null);
 $('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
 $('memprofilesave').onclick = () => send({ type: 'set_profile', value: $('memprofile').value.trim() });
-$('search').oninput = () => renderSessions();
+// Search: filter titles locally right away, then ask the core for content matches (FTS5,
+// debounced 250ms) and widen the list when they arrive.
+let contentHits = new Set(), searchTimer = null;
+$('search').oninput = () => {
+  renderSessions();
+  clearTimeout(searchTimer);
+  const q = $('search').value.trim();
+  if (!q) { contentHits = new Set(); renderSessions(); return; }
+  searchTimer = setTimeout(() => send({ type: 'search_sessions', q }), 250);
+};
 $('resume').onclick = () => { if (viewing !== null) send({ type: 'resume_session', id: viewing }); };
 $('closeview').onclick = () => send({ type: 'get_history' });
 $('confirm-allow').onclick = () => answerConfirm(true);
 $('confirm-deny').onclick = () => answerConfirm(false);
 $('effort').onchange = () => send({ type: 'set_effort', value: $('effort').value });
 $('shadow').onchange = () => send({ type: 'set_shadow', on: $('shadow').checked });
-$('actions').onchange = () => {
+$('actions').onchange = async () => {
   // High-consequence toggle — confirm before granting mouse/keyboard/run control.
-  if ($('actions').checked &&
-      !confirm('Enable desktop control?\n\nJarvis will be able to move your mouse, type, and run commands on this computer.')) {
-    $('actions').checked = false; return;
+  // Checkbox stays OFF until the in-app confirm says yes (never trust-then-revert).
+  if ($('actions').checked) {
+    $('actions').checked = false;
+    const ok = await uiConfirm({ title: 'Enable desktop control', danger: true,
+      question: 'Jarvis will be able to move your mouse, type, and run commands on this computer.',
+      allowLabel: 'Enable', denyLabel: 'Cancel' });
+    if (!ok) return;
+    $('actions').checked = true;
   }
   send({ type: 'set_actions', on: $('actions').checked });
 };
@@ -456,3 +557,4 @@ document.querySelectorAll('[data-set]').forEach((b) => {
 
 connect();
 updateUI();
+focusTypebox();
