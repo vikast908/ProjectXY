@@ -353,10 +353,11 @@ jobs: glanceable trust > read conversation > quick actions > confirms > sessions
 - **Empty state** (`#empty`): orb glyph + 'Say "Jarvis" — or type below.' + three `.chip` buttons
   that send real asks ("What's on my screen?" / "Check my Gmail inbox" / "What can you do?") +
   `<kbd>` hotkey hints. Chips wire to `send({type:'text', text:…})` directly.
-- **Heard toast** is a themed pill in the chat area (`#heardtoast`, `.heardtoast` CSS, HTML
-  `hidden` attribute with explicit `.heardtoast[hidden]{display:none}` override): 🔇 "heard — say
+- **Heard toast** is a themed pill in the chat area (`#heardtoast`, `.heardtoast` CSS): 🔇 "heard — say
   'Jarvis' to talk to me: '…'" for ignored speech, 🎙 for addressed; content HTML-escaped via
-  `esc()`; auto-fades after 3.5s.
+  `esc()`; auto-fades after 3.5s. *(Reworked 2026-07-07: always in the DOM, shown via a `.show` class
+  with opacity+transform enter 200ms / exit 150ms — the old `hidden`-attribute + display toggle skipped
+  the transition and snapped in. `aria-live=polite`. See §0 2026-07-07.)*
 - **Confirm modal upgrades**: `#confirm-title` (mono uppercase, "Confirm action" / "⚠ Dangerous
   action" in red for `m.danger`; `.confirm.danger` class); `#confirm-hint` (voice-hint pill, shown
   only while `listening`): "🎙 You can answer by voice — say yes or no."
@@ -1023,10 +1024,10 @@ grows, promote to `--ease-*` cubic-bezier tokens. Everything sits behind `prefer
 | `.ctl` | ghost | paper | focus ring | `#interrupt` = solid red when armed | `:disabled` opacity .4 |
 | `.mini` | ghost | paper | focus ring | `.primary-mini` / `.danger-mini` | `.dirty` (unsaved) / `.saved` |
 | `input,select` | grid border | — | focus ring | — | `.dirty` = accent ring |
-| `.statepill` | idle | — | — | listening / thinking / speaking(pulse) / paused | color **+ text label** |
+| `.statepill` | idle | — | — | listening / thinking / speaking / paused (label blur-crossfades on change; speaking-pulse removed 2026-07-07 — orb carries the rhythm) | color **+ text label** |
 | `.cap` | — | — | — | `.on` (accent) / `.off` (red) | ⚠ **on/off is color-alone — add a glyph** |
 | `.msg` | user / assistant / system | shows `.copy` | — | — | text selectable |
-| `.sess` | rest | bg | ⚠ not focusable | `.active` (accent bar) | `.sess-del` on hover |
+| `.sess` | rest | bg | focus ring (`tabIndex=0`, `role=button`, Enter/Space/Delete) | `.active` (accent bar) / `:active` scale | `.sess-del` on hover |
 
 **Page-level states:** **Empty/day-one** (`#empty` — orb glyph + 'Say "Jarvis" — or type below.' +
 three `.chip` suggestion buttons + `<kbd>` hotkey hints) · **Ideal** (populated chat, centered column)

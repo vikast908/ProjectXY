@@ -119,8 +119,10 @@ which is why Hermes turns are wrapped in the same span.
   so pauses don't cut you off; **semantic endpointing** holds+merges a turn that trails off on a
   continuation word (`stt.looks_incomplete`, `VAD_CONTINUE_MS`, in `main._turn_from_audio`); **echo-aware
   barge-in** (`BARGE_IN`) keeps the mic open while speaking and interrupts only on speech above the echo
-  floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS`. All flag-guarded → degrade to the prior energy-VAD path.
-  Mic-side behaviour needs LIVE tuning (can't be validated headlessly); flags above are the knobs.
+  floor×`BARGE_ECHO_FACTOR` for `BARGE_MIN_MS` — **reference-informed** (`BARGE_ECHO_REF`, default on):
+  `tts.playback_level()` gives the KNOWN speaker output, so the normal threshold applies in playback gaps
+  (works without headphones) and the echo-scaled one only during loud playback. All flag-guarded → degrade
+  to the prior energy-VAD path. Mic-side behaviour needs LIVE tuning (can't be validated headlessly).
 - **STT = faster-whisper only; TTS = Kokoro only.** The briefly-shipped alternative speech engines
   + voice cloning were **removed 2026-07-06** — their isolated GPU workers hung and hogged the GPU
   (design.md §0). There is no engine selector, no engine/clone config keys, no worker venvs. STT is

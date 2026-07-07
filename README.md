@@ -28,7 +28,8 @@ skills/    *.md how-tos (browser, windows11, files, system, media, web-research,
 scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 (20s health-check,
            auto-relaunch, .maintenance-aware) · restart_and_update.ps1 (restart + git-sync/update
            Hermes; Desktop hermes.bash/.bat wrap it) · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
-           · install_autostart.ps1 (registers supervisor at logon) · test_e2e.py / inject.py
+           · install_autostart.ps1 (registers supervisor at logon) · render_orbs.py (offline shader
+           contact sheets — "never author shaders blind") · test_e2e.py / inject.py
 ```
 
 > **Current status:** Phases 0–2 built and running; Phase 3 largely complete — see `design.md` §0

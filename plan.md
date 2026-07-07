@@ -63,6 +63,7 @@ ProjectXY/
   scripts/                  # run.ps1 · smoke_test.py · showtrace.py · passk.py · start_chrome_debug.ps1
                             # install_autostart.ps1 (run at logon) · test_e2e.py (headless e2e)
                             # inject.py (send a typed message to the running core)
+                            # render_orbs.py (offline GL shader contact sheets — audit orbs before shipping)
 ```
 
 ## 3. Latency budgets (targets, see `design.md` §3)
