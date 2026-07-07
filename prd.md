@@ -49,7 +49,7 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
 
 | ID | Requirement |
 |---|---|
-| FR-1 | User can activate the agent by **push-to-talk** (v1) and, later, a **"Jarvis" wake word**. |
+| FR-1 | User can activate the agent by **push-to-talk** and a **"Jarvis" wake word**. ✅ *(Both shipped: transcript wake phrase + an acoustic openWakeWord tap that also interrupts during TTS playback — design §0 2026-07-07.)* |
 | FR-2 | Agent transcribes user speech (local STT) and responds **by voice** (local TTS). |
 | FR-3 | Agent can **capture and understand the current screen** on demand (screenshot + accessibility tree + OCR). |
 | FR-4 | Agent answers questions grounded in screen content. |
@@ -67,7 +67,7 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
 | FR-16 | Every turn is written to a **machine-readable trace** (`data/trace.jsonl`) with full transcript, tool calls + results, and errors, for after-the-fact debugging. |
 | FR-17 | The user can **run the agent in the background** (hide the overlay; voice + hotkeys stay live) and **turn it off** (stop core + overlay), from the tray and the panel. |
 | FR-18 | A task stays **inside its context**: once the agent takes a **mutating** browser action (open/click/type), it uses only browser tools for the rest of that turn — it must not type/click into other apps or open desktop apps (no cross-context leakage). Read-only browser inspection does not lock the desktop. |
-| FR-19 | Spoken output is **customizable** — selectable **voice & accent** (US / UK, male & female), **speed**, and **audio effects** (deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper). All local (no keys/cloud); chosen in the panel, persisted, with a live preview. |
+| FR-19 | Spoken output is **customizable** — selectable **voice & accent** (US / UK English + Hindi, male & female), **speed**, and **audio effects** (deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper). All local (no keys/cloud); chosen in the panel, persisted, with a live preview. |
 | FR-20 | (Optional) The agent can route turns to a locally-installed **Hermes Agent** brain over ACP instead of the built-in loop — with ProjectXY's Windows actuators exposed to Hermes via MCP, and Hermes's action-approval requests surfaced through the same visual+spoken confirm (FR-9). Opt-in toggle; the built-in loop stays the default and is unchanged. |
 | ~~FR-21~~ | *(Removed 2026-07-06.)* Pluggable alternative STT/TTS engines were reverted — their isolated GPU workers hung and hogged the GPU. **STT** = faster-whisper only (device-selectable: GPU Large V3 Turbo / CPU distil-small.en); **TTS** = Kokoro only. All local. |
 | ~~FR-22~~ | *(Removed 2026-07-06.)* Voice cloning is gone (it was tied to the removed TTS engine). |

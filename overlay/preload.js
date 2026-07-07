@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('overlay', {
   },
   onHotkey: (cb) => ipcRenderer.on('hotkey', (_e, name) => cb(name)),   // orb
   setClickThrough: (through) => ipcRenderer.send('set-click-through', through), // orb
+  orbDrag: (dx, dy) => ipcRenderer.send('orb-drag', { dx, dy }),        // orb: reposition
+  orbDragEnd: () => ipcRenderer.send('orb-drag-end'),                   // orb: clamp + persist
   toggleApp: () => ipcRenderer.send('toggle-app'),
   showApp: () => ipcRenderer.send('show-app'),
   hideApp: () => ipcRenderer.send('hide-app'),

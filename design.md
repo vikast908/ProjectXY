@@ -13,16 +13,110 @@ perception, state, UI/UX, and safety.
 The system is built and running. Deltas from the original plan below:
 
 - **Two windows, not one full-screen overlay.**
-  - **orb** (`orb.html`): small (150px), transparent, always-on-top, click-through except over the orb disc — a **WebGL "plasma orb"** (ReactBits-style) that shows **state only, no text**. Single-click = toggle listening; double-click / right-click / tray / `Ctrl+Alt+O` = open the panel.
+  - **orb** (`orb.html`): small (150px), transparent, always-on-top, click-through except over the orb disc — a **WebGL "plasma orb"** (ReactBits-style) that shows **state only, no text**. Single-click = toggle listening (instant — no double-click wait; see 2026-07-07 update); right-click / tray / `Ctrl+Alt+O` = open the panel.
   - **app** (`app.html`): the control panel — **chat history + config** (models, effort, autonomy toggles, capabilities) + **Stop / Pause / Clear**. All text lives here.
 - **Listening is continuous ("open mic"), not push-to-talk.** Single-click the orb → mic opens and auto-detects each utterance via auto-calibrated energy VAD (`mic.ContinuousListener`), transcribes, replies, keeps listening; click again to stop. Mic is gated while the agent speaks (no echo/self-trigger).
 - **Brain:** `deepseek/deepseek-v4-flash` via OpenRouter. Reasoning effort defaults to **low** for a snappy voice loop (the `reasoning` param is only sent for high/xhigh); adjustable in the panel.
 - **Vision is a text helper, not brain input** (deepseek has no image input). `capture_screen` returns the UIA element list; when the tree is **thin** (browsers/video/games) it also screenshots and asks `google/gemini-3.1-flash-lite-image` to describe it. **Rich UIA (≥ `RICH_UIA_ELEMENTS`) → skips screenshot + vision entirely (fast path).**
 - **Clicking:** `click_element` (UIA id) for accessible apps; **`click_target(description)`** uses the vision model to locate + click things with no element id (browser/video) — approximate, gated by shadow-mode preview. Process is **DPI-aware** so UIA coords match pyautogui.
 - **Voice out:** **Kokoro** (natural, local) on the Python **3.12** env; Windows **SAPI** fallback on 3.13. Fully **interruptible** — Stop purges instantly and halts the text stream.
-- **STT:** faster-whisper `distil-small.en`, CPU int8, greedy decode (beam=1 — bench showed beam=5 only cost latency for identical text), a domain `initial_prompt`, no cross-segment conditioning; falls back to `base.en` if it can't load; **preloaded at startup**; 20s hard timeout so it can never freeze the mic.
+- **STT:** faster-whisper, **device-selectable** (`STT_DEVICE=auto`): **GPU `large-v3-turbo`** (CTranslate2, ~0.6s/utterance) / **CPU `distil-small.en`** (int8), falling back to `base.en` if it can't load; **beam 5 + temperature fallback + an Indian-English `initial_prompt`** for accent robustness, no cross-segment conditioning; **preloaded at startup**; 20s hard timeout so it can never freeze the mic. *(The 2026-07-04 perf-pass blocks below say `distil-small.en`/beam 1 — that was the CPU-only era; the 2026-07-05 accent overhaul moved GPU to `large-v3-turbo` + beam 5. §0 is authoritative.)*
 - **Runtime:** runs on **`.venv312`** (Python 3.12) — Kokoro's deps don't build on 3.13. `scripts/run.ps1` prefers it.
 - **Debugging:** unified flushed trace at `data/projectxy.log` (WS / state / mic levels / turn / tts).
+
+### Update — 2026-07-07 (UI/UX craft pass — press feedback, enter/exit motion, instant orb click, in-app confirms)
+
+A design-engineering review (Emil Kowalski skill: `.agents/skills/emil-design-eng`) of the overlay +
+panel found the feel gaps; all fixed and verified with the Playwright screenshot harness (stub
+`window.overlay`, serve `overlay/` over localhost HTTP — the MCP browser blocks `file://` — drive
+states via `handle()`/`showPage()`/`onConfirm()` from evaluate, screenshot base/chat/confirm/
+settings/memory/wide; enter transitions probed computed-opacity 0→1). Motion grammar now tokenized
+in `app.css :root` (`--ease-out` cubic-bezier(.23,1,.32,1), `--t-color`, `--t-press`):
+
+- **Press feedback everywhere:** all pressables scale(.97) on `:active` (160ms `--ease-out`); no
+  `transition:all` remains (each was property-specific'd — `all` fights the press transform and
+  animates unintended props).
+- **Orb single-click is instant** (`orb.js`): the 220ms double-click disambiguation delay on the
+  product's most frequent gesture is gone; panel = right-click / tray / `Ctrl+Alt+O`; a second click
+  within 300ms is swallowed (old double-click habit must not chirp the mic on→off).
+- **Enter/exit motion via `@starting-style`** (Electron 33 = Chromium 130): confirm modal settles
+  from scale(.97)+fade 180ms (exit instant — answering is a system response; center origin, it's a
+  modal); Settings/Memory pages fade up 200ms with a 40ms card cascade; view banner slides down;
+  activity-steps fade in; heard toast reworked to a `.show` class (always in DOM — the old
+  display+opacity-same-frame write skipped the transition and snapped) with enter 200ms/exit 150ms.
+- **Bulk renders don't replay entrances:** `renderTurns` marks `.no-anim` — the rise animation only
+  ever means "new message" (50 bubbles rising on session-open was noise).
+- **Stick-to-bottom, not scroll-hijack:** streaming deltas only auto-scroll when the reader is
+  already near the bottom (captured BEFORE append); your own send always follows.
+- **Native `confirm()` is gone:** session delete + the desktop-control grant use the in-app modal
+  (`uiConfirm()` shares it with core confirms; core wins the slot; custom Delete/Cancel labels).
+- **Offline honesty:** `send()` returns delivery; typed text is KEPT with a visible toast when the
+  core is down (was silently swallowed); `body.offline` dims the composer's action buttons.
+- **One rhythm per state:** statepill speaking-pulse deleted (orb + mic icon already carry it).
+- **Reduced motion = gentler, not zero:** movement/entrances/pulses off, 120ms opacity/color fades
+  kept, spinner exempt (loading indicator).
+- **Orb rendering:** state smoothing is time-based (λ=5/s — was 0.08/frame, 2.4× faster on 144Hz),
+  hue lerps the short way around the wheel, and the rAF loop pauses on `visibilitychange` (no GPU
+  burn while hidden). Panel autofocuses the typebox on show/page-close (unless a modal/page owns
+  focus); heard toast is `aria-live=polite`.
+
+**Same-day follow-up (the "anything else pending" list — all shipped, verified):**
+
+- **Voice-reactive orb:** `mic.ContinuousListener` gained an `on_level` tap (`config.MIC_LEVEL_STREAM`;
+  ~10Hz, throttled, change-gated) → WS `{type:"level"}` → orb modulates listening intensity with a
+  fast-attack/slow-release envelope (`lvlEnv`) — the orb breathes with the user's voice instead of
+  sitting at a flat glow. Levels stop (and zero) when the mic closes.
+- **Acoustic wake word WIRED** (was the roadmap's top honest gap): openwakeword 0.6 (`hey_jarvis`,
+  ONNX, ~2ms/80ms chunk) runs as a SECOND tap inside the same listener thread (`mic._make_wake` —
+  never a second input stream; that would fight the listener for the device). `config.WAKE_ACOUSTIC`
+  (default on, graceful no-op without the dep). It only ACTS while the assistant is producing audio
+  (`main._handle_wake`): that's the case the transcript gate can't cover (echo-gated during playback);
+  idle wake stays owned by the transcript path so "Jarvis" isn't double-acknowledged. On fire: same
+  path as barge-in + a listen chime; trace kind `wake_acoustic`. Debounced 2s. NEEDS LIVE TUNING
+  (threshold `WAKE_THRESHOLD=0.5`) like all mic-side behavior.
+- **Orb feels pressable + draggable:** local hover lift + instant press flash (state color changes
+  wait on a core round-trip — a click on a busy core used to look dead); a brief flash on `heard`
+  broadcasts (unaddressed speech is now visible with the panel closed); drag-to-reposition with a
+  5px threshold (screen-coord deltas over IPC `orb-drag`; release clamps to the nearest workArea and
+  persists; the release click is suppressed, stale suppress cleared on next press). Orb position +
+  panel bounds persist in `userData/window-state.json`, restored only if still on a connected display.
+- **Orb offline state is now truly GREY** — `uSat` uniform desaturates via the shared `hue2rgb`
+  (offline was hue 0 at low intensity = dim RED). Audited ALL 14 designs × 5 states (listening/
+  thinking/user-hue 60/user-hue 330/offline-grey) with the new **`scripts/render_orbs.py`** (parses
+  GLSL out of orb.js, moderngl → PNG contact sheets — the "never author shaders blind" tool, now
+  checked in). Verdict: all 14 pass; user-pinned hues read as intentional duotones; no shader fixes
+  needed beyond uSat.
+- **Panel:** sidebar collapse slides (margin + delayed visibility — hidden controls can't hold
+  focus); statepill label + copy-glyph changes blur-crossfade (`swapText`); `.sess:active` press
+  feedback; message bubbles carry hover timestamps (store now returns `ts` from `session_turns`/
+  `recent_turns`; live messages stamp arrival); **sidebar search now also matches CONTENT** — WS
+  `search_sessions{q}` → FTS5 over all turns → `search_results{ids}` unioned with title matches
+  (debounced 250ms, stale results dropped).
+
+**Late-evening close-out (the last deferred items + a live-found bug):**
+
+- **"connecting…" stuck on the hidden panel — FIXED.** Chromium throttles hidden renderers'
+  timers, so the panel's 1s WS-reconnect loop froze while the window was created `show:false`:
+  after this boot the (visible) orb connected at 19:45:53 but the panel only connected at
+  19:46:41 — the moment it was opened. `backgroundThrottling:false` on the panel's
+  webPreferences (it runs no rAF, so this costs nothing). The other half of the user-visible
+  delay was the core's ~60s cold start (Python imports on a cold OneDrive path + Defender scan)
+  — pre-bind imports are already minimal; not code.
+- **Reference-informed barge-in** (`config.BARGE_ECHO_REF`, default on): `tts.playback_level()`
+  exports the RMS at the playhead (we KNOW our own output — no need to guess the echo from the
+  mic); the mic's barge detector drops to the NORMAL speech threshold whenever the speaker is
+  momentarily silent (between words/sentences — most of any reply) and only demands the
+  echo-scaled threshold while playback is loud. Speaker barge-in without headphones now works in
+  playback gaps. **Full adaptive AEC (NLMS on the playback reference) stays deferred on purpose:**
+  a mistuned filter corrupts STT input for every turn and can't be validated headlessly.
+- **Hindi TTS** (was deferred at the engine removal): Kokoro lang `h` **verified working with no
+  new deps** (offline synth: 4.75s audio from Devanagari text, `hf_alpha`). `VOICE_CATALOG` +=
+  `hf_alpha`/`hf_beta`/`hm_omega`/`hm_psi`; `tts._get_pipeline` already routes by the voice's
+  first char, and the speech sanitizer's `\w` check was already Unicode-safe. Hindi voices also
+  speak English text (accented).
+- **`core/audio/wakeword.py` REMOVED** — its standalone listener opened a second input stream
+  (would fight the open-mic listener for the device); the live acoustic-wake path is the mic tap.
+  plan.md/roadmap scrubbed.
 
 ### Update — 2026-07-06 (evening) (e2e-v2 poisoning fixes: browser lock, verify integrity, guard-immune memory, permission mode, daily maintenance)
 
@@ -106,7 +200,7 @@ OneDrive"). Fixes (all landed, compile-checked):
 - **Hearing upgraded (biggest task-quality win).** STT moved to **`distil-small.en`** with a domain
   **`initial_prompt`** (kills the "agent"→"Asian" mis-hear class); falls back to `base.en` if it
   can't load. The open-mic VAD keeps a **~300 ms pre-roll ring buffer** so word onsets aren't
-  clipped. (Beam was later tuned back to 1 in the perf pass below — same text, less latency.) (§7)
+  clipped. (Beam was tuned to 1 in the perf pass below for the CPU `distil-small.en` era — same text, less latency; **later raised back to 5 with the 2026-07-05 GPU `large-v3-turbo` accent overhaul — see §0**.) (§7)
 - **Seeing upgraded.** `capture_screen` is now **query-aware**: on content questions ("what's this
   error / what does it say") it attaches **OCR text + a vision description even when the UIA tree is
   rich** (previously it returned only element names). OCR returns **screen-mapped boxes**; UIA
@@ -132,7 +226,7 @@ OneDrive"). Fixes (all landed, compile-checked):
   silent in the sentence buffer through a 6.6 s capture, then got glued to the next sentence);
   effort escalation is **adaptive** (base tier until a tool fails or round ≥ 5 — deep reasoning
   cost ~2 s/round); `capture_screen` runs **OCR ∥ vision-describe** concurrently with the RapidOCR
-  engine **prewarmed** (capture ~6.6 s → ~3 s) and a terser describe (200 tokens); STT beam 5→1
+  engine **prewarmed** (capture ~6.6 s → ~3 s) and a terser describe (200 tokens); STT beam 5→1 (CPU distil era; **back to 5 later for accented GPU STT — §0**)
   (bench: +0.15 s for identical text); VAD endpoint 700→600 ms; TTS tail pad 0.2→0.1 s.
   Voice-turn first-audio ≈ 3.5–4 s; screen-turn narration at ~4 s, answer ~10 s (was 15.7 s).
 ### Update — 2026-07-04 (browser control + skills + trace logging)
@@ -336,8 +430,8 @@ local, no deps, no keys.
 - **`core/audio/effects.py`** — pure-numpy DSP: duration-preserving pitch-shift, echo, reverb, ring-mod
   (robot), FFT band-pass (telephone), tremolo, distortion; composed into presets `drama`/`horror`/
   `radio`/`whisper`. `apply(name, audio)` runs post-synthesis; 11 effects in `CATALOG`.
-- **`config.py`**: `TTS_VOICE` (Kokoro id — 1st char = accent/lang: a=US, b=UK), `TTS_SPEED`
-  (Kokoro-native), `TTS_EFFECT`, `VOICE_CATALOG` (18 offline-verified US/UK voices, male & female).
+- **`config.py`**: `TTS_VOICE` (Kokoro id — 1st char = accent/lang: a=US, b=UK, h=Hindi), `TTS_SPEED`
+  (Kokoro-native), `TTS_EFFECT`, `VOICE_CATALOG` (22 offline-verified voices: 18 US/UK English + 4 Hindi, male & female).
 - **`tts.py`**: caches a `KPipeline` **per accent** (`_kpipelines`); synth uses the selected voice +
   speed; the effect is applied before playback; falls back to `af_heart` on a bad voice.
 - **UI/wiring**: panel Voice / Speed / Voice-effect pickers → WS `set_voice`/`set_speed`/`set_effect`;
@@ -461,7 +555,7 @@ English. Now (`core/audio/stt.py`, `config.STT_*`):
   runtime ships as pip wheels (`nvidia-cublas-cu12` + `nvidia-cudnn-cu12`); `stt._add_cuda_dlls()`
   prepends `nvidia/*/bin` to PATH so CTranslate2 can load them on Windows. Any GPU failure falls back
   to CPU, then `base.en`, so voice never dies. Selectable in Settings (auto/gpu/cpu).
-- **large-v3 on GPU** (`STT_MODEL_GPU`; `distil-small.en` on CPU) — far better on non-US accents.
+- **large-v3-turbo on GPU** (`STT_MODEL_GPU`; `distil-small.en` on CPU) — far better on non-US accents.
   Measured: model load ~10s once at warm; **~0.6s/utterance** regardless of length; a Kokoro→STT
   round-trip scored **100%** word overlap. (First GPU use downloads ~3GB.)
 - **Decode tuned for accents** — **beam search** (5, was greedy 1), whisper **temperature fallback**
@@ -552,8 +646,8 @@ word-boundary matching).
 ### Update — 2026-07-05 (orb overhaul, ops script, TTS Unicode fix)
 
 - **Non-Latin speech**: `tts.speak()`'s "has a word?" guard is Unicode (`\w`) — a Hindi/Devanagari
-  reply is no longer silently dropped. (Kokoro is still English-oriented; true Hindi TTS is a future
-  Kokoro-Hindi-voice add.)
+  reply is no longer silently dropped. *(Superseded 2026-07-07: true Hindi TTS shipped — Kokoro lang
+  `h`, 4 Hindi voices in `VOICE_CATALOG`; see the §0 2026-07-07 update.)*
 
 **Orb overhaul** (`overlay/renderer/orb.js`, verified with an offline GL renderer — `scripts/orbshot`-style
 moderngl → PNG, so shaders are judged on-screen not blind):
@@ -779,8 +873,9 @@ never `type_text` (pyautogui types into the focused OS window and can hit the wr
   the segment). STT latency is a fixed cost *after* the user stops talking, not word-streaming.
 - **TTS:** Kokoro (local). Stream model tokens → split into **sentences** → synthesize each →
   play while the next generates (overlap for low perceived latency).
-- **Configurable voice (as-built, §0 2026-07-05):** `TTS_VOICE` selects the Kokoro voice (its 1st char
-  is the accent/language — `a`=US, `b`=UK; `VOICE_CATALOG` = 18 US/UK voices), `TTS_SPEED` is
+- **Configurable voice (as-built, §0 2026-07-05; Hindi added 2026-07-07):** `TTS_VOICE` selects the
+  Kokoro voice (its 1st char is the accent/language — `a`=US, `b`=UK, `h`=Hindi; `VOICE_CATALOG` =
+  22 voices: 18 US/UK English + 4 Hindi), `TTS_SPEED` is
   Kokoro-native, and `TTS_EFFECT` runs a local numpy effect (`core/audio/effects.py`:
   deep/chipmunk/echo/reverb/robot/telephone + drama/horror/radio/whisper) on the audio before playback.
   `tts.py` caches one `KPipeline` per accent. All choke through `tts.speak()`, so it applies to local
@@ -788,14 +883,16 @@ never `type_text` (pyautogui types into the focused OS window and can hit the wr
 - **STT-correction memory:** when the learning loop detects a mishear correction, the corrected term is
   stored (`mem_kv` `stt_terms`) and appended to Whisper's `initial_prompt` (`stt.append_terms`), biasing
   future decodes — loaded at boot and updated live.
-- **Barge-in (v1):** **gate the mic while TTS plays** (simple, avoids self-triggering). Real
-  open-mic barge-in with acoustic echo cancellation is **Phase 3**.
+- **Barge-in (v1):** **gate the mic while TTS plays** (simple, avoids self-triggering). *(Superseded:
+  echo-aware open-mic barge-in shipped, then **reference-informed** 2026-07-07 — `tts.playback_level()`
+  ground truth drops to the normal threshold in playback gaps; §0 2026-07-07. Full adaptive AEC is still
+  deferred.)*
 - **Attention gate (as-built — shipped 2026-07-05, §0):** `config.ATTENTION_MODE` `"smart"` |
   `"always"`. In smart mode, unaddressed open-mic speech (no wake phrase + no active window) is
   traced and shown as a faint toast but never answered by the LLM.
 - **Wake word (shipped, transcript-based):** `config.WAKE_PHRASES` matched with word-boundary regex
-  in `main._attention_verdict`. An acoustic model (`core/audio/wakeword.py`, openWakeWord `hey_jarvis`)
-  is written but **not yet wired** — the shipped gate is transcript-based.
+  in `main._attention_verdict`. *(Superseded 2026-07-07: an acoustic openWakeWord tap now also runs
+  inside the mic listener — see the §0 2026-07-07 update; the standalone `wakeword.py` was removed.)*
 - **Earcons (as-built — shipped 2026-07-05, §0):** `core/audio/earcons.py` + `tts.chime()` — numpy
   sounds for `listen` / `off` / `ack` / `error` / `ready`. Flag `config.EARCONS`.
 

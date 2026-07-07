@@ -6,7 +6,7 @@ lessons list and current state. These rules exist because we already hit each fa
 
 **What this is:** "Jarvis", an always-on Windows 11 voice + screen overlay agent. A Python **core**
 (`python -m core.main`, WebSocket `127.0.0.1:8765`) + an Electron **overlay** (ambient orb + control
-panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper (GPU `large-v3` /
+panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper (GPU `large-v3-turbo` /
 CPU `distil-small.en`, device-selectable — §Voice input);
 TTS = Kokoro (local, **voice/accent/speed/effect configurable** — §Voice); browser control =
 Playwright/CDP. **Optional:** route turns to a local **Hermes Agent** over ACP instead of the built-in
@@ -88,7 +88,12 @@ which is why Hermes turns are wrapped in the same span.
   hey jarvis / ok jarvis / okay jarvis / jervis; word-boundary matched). Conversation window:
   `ATTENTION_WINDOW_S=75s`, reset by every addressed turn, end of speech, PTT, or barge-in.
   WS `set_attention`; persisted. **Barge-in must bump the attention window** (already does) — or an
-  expired window silently eats the interruption.
+  expired window silently eats the interruption. **Acoustic wake** (`WAKE_ACOUSTIC`, openwakeword
+  `hey_jarvis`): a frame tap INSIDE the mic listener (`mic._make_wake` — never a second input stream)
+  that only ACTS during TTS playback (the echo-gated transcript path can't hear then) — fires the
+  barge path + a listen chime; trace `wake_acoustic`; threshold `WAKE_THRESHOLD` needs live tuning.
+  The listener also streams a ~10Hz mic level (`MIC_LEVEL_STREAM`, WS `level`) driving the orb's
+  voice-reactive intensity.
 - **Spoken "stop" aborts a running task** (`config.VOICE_STOP`, default on): the mic stays OPEN during
   a turn's silent tool execution; `main._maybe_stop_from_audio` kills the turn on a stop word
   (`stop/cancel/abort/quit/halt` whole-token, or "stop it"/"never mind"/"that's enough"; trace kind
@@ -100,7 +105,7 @@ which is why Hermes turns are wrapped in the same span.
   event-loop code. Raw error strings are translated by `_friendly_error` before speaking; junk/empty
   answers are caught by `_deliver_answer`. `config.EARCONS` (`PROJECTXY_EARCONS`).
 - **Voice input (STT) is accent-tuned + device-selectable** (`core/audio/stt.py`, `config.STT_*`):
-  GPU (`STT_DEVICE=auto`) runs **`large-v3`** on the RTX via CTranslate2 (~0.6s/utterance; needs pip
+  GPU (`STT_DEVICE=auto`) runs **`large-v3-turbo`** on the RTX via CTranslate2 (~0.6s/utterance; needs pip
   `nvidia-cublas-cu12`+`nvidia-cudnn-cu12`, whose DLLs `stt._add_cuda_dlls()` adds to PATH); CPU falls
   back to `distil-small.en` then `base.en`. **beam=5 + temperature fallback + an Indian-English
   `initial_prompt`** for accent robustness; learned mishear terms via `append_terms`. Settings → Speech
@@ -122,13 +127,17 @@ which is why Hermes turns are wrapped in the same span.
   device-selectable (Settings → Speech recognition: GPU `large-v3-turbo` / CPU `distil-small.en`);
   TTS voice/accent/speed/effect stay configurable (below). Don't re-add subprocess GPU engines.
 - **Orbs: never author shaders blind.** 14 designs in `overlay/renderer/orb.js`; `ui_prefs.orb_color`
-  (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER it first (a moderngl
-  standalone context → PNG, then look) — shipping shaders unseen produced junk once. Keep them seam-free
-  (Cartesian noise or `sin(a*N)`, not raw `atan`).
+  (`auto`|hue, WS `set_orb_color`) drives a user color (panel swatch + Reset). To add/fix an orb, RENDER
+  it first with **`python scripts/render_orbs.py`** (parses the GLSL out of orb.js, moderngl → PNG
+  contact sheets per state, then LOOK) — shipping shaders unseen produced junk once. Keep them seam-free
+  (Cartesian noise or `sin(a*N)`, not raw `atan`). `uSat` (in the shared `hue2rgb`) desaturates every
+  design — offline = grey. The orb is drag-repositionable; its position + the panel's bounds persist
+  in Electron `userData/window-state.json` (validated against connected displays on restore).
 - **Panel visuals: verify with the Playwright screenshot harness before shipping** (same rule as orbs). Stub `window.overlay` in preload, load `app.html` headlessly against the live core, screenshot every state (base/chat/settings/memory/confirm/heard/wide). A `hidden`-attribute vs CSS `display` conflict won't show up any other way.
 - **Voice output is configurable** (all local, no deps/keys): `config.TTS_VOICE` (Kokoro voice; 1st
-  char = accent/lang, `a`=US `b`=UK — `VOICE_CATALOG` has 18 US/UK voices; non-default voices download
-  once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:
+  char = accent/lang, `a`=US `b`=UK `h`=Hindi — `VOICE_CATALOG` has 22 voices incl. 4 Hindi
+  (2026-07-07: lang `h` verified, speaks Devanagari AND accented English, no extra deps); non-default
+  voices download once on first use), `TTS_SPEED` (Kokoro-native), `TTS_EFFECT` (`core/audio/effects.py` — numpy DSP:
   deep/chipmunk/echo/reverb/robot/telephone + drama/horror/radio/whisper presets). `tts.py` caches a
   KPipeline **per accent** and is **pipelined**: sentence N+1 synthesizes while N plays (synth producer →
   `_audio_q` → `_play_loop`; stop() gen-purges both; `busy()` spans the whole pipeline so the mic gate
@@ -169,7 +178,8 @@ which is why Hermes turns are wrapped in the same span.
 
 - Don't commit venvs (`.gitignore` uses `.venv*/`) or `data/` (holds the DB, trace, Chrome profile).
 - Don't escalate reasoning effort blindly (~2 s/round) — it's adaptive (on tool failure / late rounds).
-- Don't assume a config is faster/better without benching **on this machine** (STT beam 5 == beam 1 here).
+- Don't assume a config is faster/better without benching **on this machine**, and re-bench when the model
+  changes (STT beam 5 == beam 1 was the old CPU `distil-small.en` bench; GPU `large-v3-turbo` runs beam 5 for accents).
 - Don't kill the user's Chrome to attach — the agent uses a dedicated automation profile by default
   (`data/chrome-automation`); real-profile is opt-in via `scripts/start_chrome_debug.ps1`.
 - For Playwright in this asyncio app, use the **async** API on the core loop (sync API is thread-bound).

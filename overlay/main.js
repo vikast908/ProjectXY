@@ -3,9 +3,27 @@
 //   appWin : the control panel — chat history + configuration (opened on demand)
 
 const { app, BrowserWindow, globalShortcut, Tray, Menu, ipcMain, screen, nativeImage } = require('electron');
+const fs = require('fs');
 const path = require('path');
 
 let orbWin = null, appWin = null, tray = null;
+
+// ---- window-state persistence (orb position + panel bounds survive restarts) ----
+const statePath = () => path.join(app.getPath('userData'), 'window-state.json');
+function loadState() {
+  try { return JSON.parse(fs.readFileSync(statePath(), 'utf8')); } catch (e) { return {}; }
+}
+function saveState(patch) {
+  try { fs.writeFileSync(statePath(), JSON.stringify({ ...loadState(), ...patch })); } catch (e) { /* */ }
+}
+// A remembered position is only trusted if it's still on a connected display
+// (monitors get unplugged); otherwise fall back to the default placement.
+function onSomeDisplay(x, y, w, h) {
+  return screen.getAllDisplays().some((d) => {
+    const a = d.workArea;
+    return x + w > a.x + 8 && x < a.x + a.width - 8 && y + h > a.y + 8 && y < a.y + a.height - 8;
+  });
+}
 
 function trayIcon() {
   try {
@@ -19,10 +37,13 @@ function trayIcon() {
 function createOrb() {
   const wa = screen.getPrimaryDisplay().workArea;
   const size = 150;
+  const saved = loadState().orb;
+  const pos = (saved && onSomeDisplay(saved.x, saved.y, size, size))
+    ? saved
+    : { x: wa.x + wa.width - size - 22, y: wa.y + wa.height - size - 22 };
   orbWin = new BrowserWindow({
     width: size, height: size,
-    x: wa.x + wa.width - size - 22,
-    y: wa.y + wa.height - size - 22,
+    x: pos.x, y: pos.y,
     transparent: true, frame: false, resizable: false, movable: false,
     focusable: false, skipTaskbar: true, hasShadow: false, fullscreenable: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
@@ -35,13 +56,34 @@ function createOrb() {
 }
 
 function createApp() {
+  const saved = loadState().panel;
+  const bounds = (saved && onSomeDisplay(saved.x, saved.y, saved.width, saved.height))
+    ? saved
+    : { width: 860, height: 640 };
   appWin = new BrowserWindow({
-    width: 860, height: 640, show: false, title: 'ProjectXY — Jarvis',
+    ...bounds, show: false, title: 'ProjectXY — Jarvis',
     backgroundColor: '#FFFFFF', autoHideMenuBar: true,   // match the Tau light theme (no dark flash)
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false,
+      // The panel is created hidden — Chromium throttles hidden renderers' timers, which
+      // froze the 1s WS-reconnect loop: the panel showed "connecting…" long after the core
+      // was up, until the window was opened. It runs no rAF, so this costs nothing.
+      backgroundThrottling: false,
+    },
   });
   appWin.loadFile('app.html');
   appWin.on('close', (e) => { if (!app.isQuiting) { e.preventDefault(); appWin.hide(); } });
+  // Remember size/position across restarts (debounced — 'move'/'resize' fire continuously).
+  let saveT = null;
+  const queueSave = () => {
+    clearTimeout(saveT);
+    saveT = setTimeout(() => {
+      if (appWin && !appWin.isDestroyed() && appWin.isVisible() && !appWin.isMinimized())
+        saveState({ panel: appWin.getBounds() });
+    }, 600);
+  };
+  appWin.on('move', queueSave);
+  appWin.on('resize', queueSave);
 }
 
 function toggleApp() { if (appWin) appWin.isVisible() ? appWin.hide() : (appWin.show(), appWin.focus(), syncOrbState()); }
@@ -95,6 +137,22 @@ function createTray() {
 }
 
 ipcMain.on('set-click-through', (_e, through) => { if (orbWin) orbWin.setIgnoreMouseEvents(!!through, { forward: true }); });
+// Orb drag: renderer streams screen-coord deltas; on release, clamp fully on-screen + persist.
+ipcMain.on('orb-drag', (_e, { dx, dy }) => {
+  if (!orbWin || orbWin.isDestroyed()) return;
+  const [x, y] = orbWin.getPosition();
+  orbWin.setPosition(x + Math.round(dx), y + Math.round(dy));
+});
+ipcMain.on('orb-drag-end', () => {
+  if (!orbWin || orbWin.isDestroyed()) return;
+  let [x, y] = orbWin.getPosition();
+  const [w, h] = orbWin.getSize();
+  const a = screen.getDisplayNearestPoint({ x: x + w / 2, y: y + h / 2 }).workArea;
+  x = Math.max(a.x, Math.min(x, a.x + a.width - w));
+  y = Math.max(a.y, Math.min(y, a.y + a.height - h));
+  orbWin.setPosition(x, y);
+  saveState({ orb: { x, y } });
+});
 ipcMain.on('toggle-app', toggleApp);
 ipcMain.on('show-app', showApp);
 ipcMain.on('hide-app', () => { if (appWin) appWin.hide(); });

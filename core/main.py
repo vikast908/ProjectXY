@@ -511,6 +511,15 @@ class App:
                 await self.emit(self._memory_msg())
         elif t == "list_sessions":
             await self.emit_sessions()
+        elif t == "search_sessions":        # sidebar content search (FTS5 over all turns)
+            q = str(m.get("q", "")).strip()
+            ids, seen = [], set()
+            if q:
+                for r in self.memory.search_turns(q, limit=40):
+                    sid = r.get("session_id")
+                    if sid is not None and sid not in seen:
+                        seen.add(sid); ids.append(sid)
+            await self.emit({"type": "search_results", "q": q, "ids": ids})
         elif t == "get_session":            # view a past session (read-only)
             sid = m.get("id")
             if sid is not None:
@@ -646,6 +655,8 @@ class App:
                                                and not config.VOICE_STOP),
             on_barge=self._on_barge,
             on_status=self._on_mic_status,
+            on_level=self._on_mic_level,      # voice-reactive orb (WS "level", ~10Hz)
+            on_wake=self._on_wake,            # acoustic "hey jarvis" (works during TTS playback)
         )
         if not await asyncio.to_thread(self.listener.start):   # True only if the mic actually opened
             self.listener = None
@@ -674,6 +685,28 @@ class App:
         """Listener-thread callback for mic device loss/recovery — surface it instead of
         going silently deaf while the orb still says 'listening'."""
         self.loop.call_soon_threadsafe(lambda: self._spawn(self._mic_status_bg(status)))
+
+    def _on_mic_level(self, lvl: float):
+        """Listener-thread callback: coarse mic level → orb (voice-reactive intensity)."""
+        if self.loop and self.loop.is_running():
+            self.loop.call_soon_threadsafe(
+                lambda: self._spawn(self.emit({"type": "level", "value": lvl})))
+
+    def _on_wake(self):
+        """Listener-thread callback: acoustic 'hey jarvis' detected (openWakeWord tap)."""
+        self.loop.call_soon_threadsafe(self._handle_wake)
+
+    def _handle_wake(self):
+        """Acoustic wake only ACTS while the assistant is producing audio — that's the case
+        the transcript gate can't cover (it's echo-gated during playback). Idle wake stays
+        owned by the transcript path (which already chimes + answers 'Yes?'); acting here
+        too would double-acknowledge every 'Jarvis'."""
+        if not (self._speaking or tts.busy()):
+            return
+        trace.event("wake_acoustic")
+        config.dlog("[wake] acoustic 'hey jarvis' during playback — interrupting")
+        self._handle_barge()          # stop speaking, bump attention, let the utterance through
+        tts.chime("listen")           # audible "I'm listening" after the interruption
 
     async def _mic_status_bg(self, status: str):
         trace.event(f"mic_{status}")
