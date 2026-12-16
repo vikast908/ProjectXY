@@ -59,10 +59,12 @@ function createApp() {
   const saved = loadState().panel;
   const bounds = (saved && onSomeDisplay(saved.x, saved.y, saved.width, saved.height))
     ? saved
-    : { width: 860, height: 640 };
+    : { width: 980, height: 680 };
   appWin = new BrowserWindow({
-    ...bounds, show: false, title: 'ProjectXY — Jarvis',
+    ...bounds, minWidth: 680, minHeight: 480, show: false, title: 'ProjectXY — Jarvis',
     backgroundColor: '#FFFFFF', autoHideMenuBar: true,   // match the Tau light theme (no dark flash)
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#FFFFFF', symbolColor: '#0F172A', height: 46 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false,
       // The panel is created hidden — Chromium throttles hidden renderers' timers, which

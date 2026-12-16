@@ -64,8 +64,11 @@ class App:
         # Destructive-action permissions: "allow" (default; no confirm prompts) / "ask" (design §9).
         self.permission_mode = _ui.get("permissions", config.PERMISSION_MODE)
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
+        if tts.current_engine() == "openrouter" and tts.is_kokoro_voice(config.TTS_VOICE):
+            config.TTS_VOICE = "default"     # clear legacy Kokoro voice when running OpenRouter TTS
         if _ui.get("tts_effect"): config.TTS_EFFECT = _ui["tts_effect"]
         if _ui.get("ocr_device"): config.OCR_DEVICE = _ui["ocr_device"]   # persisted OCR compute device
+        if _ui.get("stt_backend"): config.STT_BACKEND = _ui["stt_backend"] # persisted STT backend
         if _ui.get("stt_device"): config.STT_DEVICE = _ui["stt_device"]   # persisted STT compute device
         if _ui.get("barge_in") is not None: config.BARGE_IN = bool(_ui["barge_in"])  # talk-over toggle
         try:
@@ -230,7 +233,8 @@ class App:
                 {"orb": self.orb_design, "orb_color": self.orb_color, "memory": self.memory_on,
                  "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
                  "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
-                 "ocr_device": config.OCR_DEVICE, "stt_device": config.STT_DEVICE,
+                 "ocr_device": config.OCR_DEVICE, "stt_backend": config.STT_BACKEND,
+                 "stt_device": config.STT_DEVICE,
                  "barge_in": config.BARGE_IN, "attention": self.attention_mode,
                  "permissions": self.permission_mode})
         except Exception:
@@ -272,24 +276,28 @@ class App:
     async def _reload_stt_bg(self):
         """Reload the STT model for a new device off the event loop (a GPU model's first use can
         download several GB), then refresh config so the panel shows the effective device."""
-        try:
-            await asyncio.to_thread(stt._get_model)
-        except Exception as e:
-            config.dlog(f"[stt] model reload failed: {e}")
+        if not stt.is_cloud():
+            try:
+                await asyncio.to_thread(stt._get_model)
+            except Exception as e:
+                config.dlog(f"[stt] model reload failed: {e}")
         await self.emit_config()
 
     def _config_msg(self) -> dict:
         from core.audio import effects
         from core.perception import ocr
+        tts_eng = tts.current_engine()
         return {"type": "config", "model": config.MODEL,
                 "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
                 "shadow": self.shadow_mode, "actions": self.enable_actions,
                 "hermes": self.hermes_mode,
+                "tts_backend": tts_eng, "tts_model": config.TTS_MODEL,
                 "voice": config.TTS_VOICE, "speed": config.TTS_SPEED, "effect": config.TTS_EFFECT,
-                "voices": config.VOICE_CATALOG, "effects": effects.CATALOG,
+                "voices": config.voice_catalog(tts_eng), "effects": effects.CATALOG,
                 "ocr_device": config.OCR_DEVICE,          # user preference (auto/gpu/cpu)
                 "ocr_gpu": ocr.gpu_available(),           # is a GPU onnxruntime provider present?
                 "ocr_effective": ocr.resolve_device(config.OCR_DEVICE),   # what OCR actually runs on
+                "stt_backend": config.STT_BACKEND, "stt_model": config.STT_MODEL,
                 "stt_device": config.STT_DEVICE,          # speech-recognition device preference
                 "stt_gpu": stt.gpu_available(),           # is a CUDA device present for STT?
                 "stt_effective": stt.current_device(),    # what STT is actually using
@@ -453,11 +461,14 @@ class App:
             self._save_ui()
             self._spawn(self._rebuild_ocr_bg())  # rebuild the engine off-loop (RapidOCR init ~1-2s)
             await self.emit_config()
-        elif t == "set_stt_device":              # GPU / CPU / auto for speech recognition
-            stt.set_device(m.get("value", "auto"))
+        elif t == "set_stt_device":              # cloud (OpenRouter) | auto | gpu | cpu
+            stt.set_device(m.get("value", "cloud"))
             self._save_ui()
-            self._spawn(self._reload_stt_bg())   # reload model off-loop (GPU large-v3: 1st use downloads ~3GB)
-            await self.emit_config()
+            if stt.is_cloud():
+                await self.emit_config()
+            else:
+                self._spawn(self._reload_stt_bg())   # reload local model off-loop
+                await self.emit_config()
         elif t == "set_barge":                   # let the user talk over the assistant
             config.BARGE_IN = bool(m.get("on"))
             self._save_ui(); await self.emit_config()
@@ -1150,6 +1161,8 @@ class App:
         first Start isn't slow. The four are independent, so run them concurrently on
         the thread pool (first-turn readiness = max, not sum)."""
         def warm_stt():
+            if stt.is_cloud():
+                return
             import numpy as np
             if stt.available():
                 stt.transcribe(np.zeros(16000, dtype="float32"))

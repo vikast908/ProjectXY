@@ -111,7 +111,14 @@ def _chat_json(system: str, user: str, max_tokens: int = 400, name: str = "memor
         if telemetry.enabled():
             kwargs["name"] = name
             kwargs["metadata"] = {"langfuse_tags": ["memory"]}
-        r = _c().chat.completions.create(**kwargs)
+        try:
+            r = _c().chat.completions.create(**kwargs)
+        except Exception as e:
+            if getattr(e, "status_code", None) in (400, 404) and "extra_body" in kwargs:
+                kwargs.pop("extra_body", None)
+                r = _c().chat.completions.create(**kwargs)
+            else:
+                raise
     except Exception as e:
         trace.event("memory_error", where="chat_json", error=str(e))
         return {}

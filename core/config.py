@@ -23,15 +23,15 @@ DB_PATH = DATA_DIR / "projectxy.sqlite"
 # --- brain / OpenRouter ---
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
-MODEL = os.environ.get("PROJECTXY_MODEL", "deepseek/deepseek-v4-flash")
+MODEL = os.environ.get("PROJECTXY_MODEL", "openrouter/free")
 REASONING_EFFORT = os.environ.get("PROJECTXY_REASONING_EFFORT", "low")  # low | medium | high | xhigh
 # During multi-step task EXECUTION (after the first tool call, when desktop actions
 # are enabled) the loop escalates to this tier so planning/verification is deeper.
 # The first response of a turn stays at REASONING_EFFORT to keep the voice loop snappy.
 ACTION_REASONING_EFFORT = os.environ.get("PROJECTXY_ACTION_EFFORT", "high")
 # Vision helper: a vision-capable model that describes screenshots as TEXT for the
-# text-only brain (deepseek-v4-flash has no image input). Empty string disables it.
-VISION_MODEL = os.environ.get("PROJECTXY_VISION_MODEL", "google/gemini-3.1-flash-lite-image")
+# brain when needed. Empty string disables it.
+VISION_MODEL = os.environ.get("PROJECTXY_VISION_MODEL", "openrouter/free")
 VISION_HELPER_MAX_TOKENS = 200   # output tokens dominate describe latency; terse is fast
 # OpenRouter attribution headers (optional but recommended)
 OPENROUTER_HEADERS = {
@@ -93,10 +93,13 @@ DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm (in "ask" mo
 #           and the ask_user tool still work). "ask" = confirm each destructive action (design §9).
 PERMISSION_MODE = os.environ.get("PROJECTXY_PERMISSIONS", "allow").lower()
 
-# --- audio: speech-to-text (faster-whisper; design §7) ---
-# Compute device (Settings → Speech recognition). GPU via faster-whisper/CTranslate2 needs the
-# CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12); stt.py adds their DLLs to PATH and
-# falls back to CPU if CUDA can't load. GPU lets a big, accent-accurate model run fast.
+# --- audio: speech-to-text (OpenRouter Fish Audio primary, faster-whisper fallback; design §7) ---
+# Backend: "openrouter" (cloud via /audio/transcriptions), "local" (faster-whisper), or "auto" (openrouter if key set, else local).
+STT_BACKEND = os.environ.get("PROJECTXY_STT_BACKEND", "openrouter").lower()
+STT_MODEL = os.environ.get("PROJECTXY_STT_MODEL", "fish-audio/transcribe-2-pro:free")
+# Compute device for local faster-whisper fallback (Settings → Speech recognition). GPU via
+# faster-whisper/CTranslate2 needs the CUDA runtime (pip nvidia-cublas-cu12 + nvidia-cudnn-cu12);
+# stt.py adds their DLLs to PATH and falls back to CPU if CUDA can't load.
 STT_DEVICE = os.environ.get("PROJECTXY_STT_DEVICE", "auto").lower()      # auto | gpu | cpu
 # Whisper model per device. large-v3-turbo is fast + accurate on GPU; the CPU fallback keeps a small
 # distilled model so voice stays usable without a GPU.
@@ -164,16 +167,21 @@ DUCK_FACTOR = float(os.environ.get("PROJECTXY_DUCK_FACTOR", "0.3"))   # others' 
 # multi-step task isn't 30-60s of dead air. 0 disables.
 PROGRESS_SPEECH_S = float(os.environ.get("PROJECTXY_PROGRESS_S", "12"))
 
-# --- TTS voice / accent / speed / effect (design §7) ---
-# Kokoro voice id; the FIRST char selects accent/language pipeline (a=US, b=UK English,
-# h=Hindi — tts._get_pipeline caches one KPipeline per language).
-TTS_VOICE = os.environ.get("PROJECTXY_TTS_VOICE", "af_heart")
-TTS_SPEED = float(os.environ.get("PROJECTXY_TTS_SPEED", "1.0"))     # 0.5–2.0, Kokoro-native
+# --- TTS backend / model / voice / accent / speed / effect (design §7) ---
+# Backend: "openrouter" (cloud via /audio/speech), "kokoro" / "sapi" (local), or "auto".
+TTS_BACKEND = os.environ.get("PROJECTXY_TTS_BACKEND", "openrouter").lower()
+TTS_MODEL = os.environ.get("PROJECTXY_TTS_MODEL", "fish-audio/s3-pro:free")
+# Voice id: "default" uses the active OpenRouter TTS model's default speaker (Fish Audio voice
+# IDs can also be passed via PROJECTXY_TTS_VOICE). Kokoro voice IDs start with accent/lang
+# char (a=US, b=UK, h=Hindi).
+TTS_VOICE = os.environ.get("PROJECTXY_TTS_VOICE", "default")
+TTS_SPEED = float(os.environ.get("PROJECTXY_TTS_SPEED", "1.0"))     # 0.5–2.0
 TTS_EFFECT = os.environ.get("PROJECTXY_TTS_EFFECT", "none")        # see core.audio.effects.CATALOG
-# Curated, offline-verified Kokoro voices — US & UK English + Hindi (id, label).
-# Hindi verified 2026-07-07: lang 'h' synthesizes Devanagari AND English text (accented);
-# no extra deps needed. Voices download once on first use.
-VOICE_CATALOG = [
+# Curated voices per TTS backend.
+FISH_VOICE_CATALOG = [
+    ("default", "Default — Fish Audio S3 Pro"),
+]
+KOKORO_VOICE_CATALOG = [
     ("af_heart", "Heart — US female"), ("af_bella", "Bella — US female"),
     ("af_nicole", "Nicole — US female · soft"), ("af_aoede", "Aoede — US female"),
     ("af_kore", "Kore — US female"), ("af_sarah", "Sarah — US female"),
@@ -187,6 +195,12 @@ VOICE_CATALOG = [
     ("hf_alpha", "Alpha — Hindi female"), ("hf_beta", "Beta — Hindi female"),
     ("hm_omega", "Omega — Hindi male"), ("hm_psi", "Psi — Hindi male"),
 ]
+VOICE_CATALOG = FISH_VOICE_CATALOG if TTS_BACKEND == "openrouter" else KOKORO_VOICE_CATALOG
+
+
+def voice_catalog(engine: str | None = None) -> list[tuple[str, str]]:
+    eng = (engine or TTS_BACKEND or "openrouter").lower()
+    return FISH_VOICE_CATALOG if eng == "openrouter" else KOKORO_VOICE_CATALOG
 
 # --- memory (design §12: facts / episodic / skills / lessons) ---
 MEMORY_ENABLED = os.environ.get("PROJECTXY_MEMORY", "1") == "1"

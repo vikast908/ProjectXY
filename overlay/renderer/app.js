@@ -3,6 +3,15 @@
 
 const WS_URL = 'ws://127.0.0.1:8765';
 const $ = (id) => document.getElementById(id);
+if (navigator.userAgent.includes('Electron')) document.body.classList.add('is-electron');
+
+const ICONS = {
+  copy: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+  check: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+  trash: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6M17 16.95A7 7 0 0 1 5 12v-2M19 10v2a7 7 0 0 1-.11 1.23M12 19v3"/></svg>',
+};
 
 let ws = null;
 let agentState = 'off';   // off | listening | active | paused
@@ -52,7 +61,7 @@ function handle(m) {
     case 'orb': $('orbdesign').value = m.value || 'plasma'; break;
     case 'orb_color': {
       const auto = (m.value === 'auto' || m.value == null);
-      $('orbcolorhint').textContent = auto ? '(auto — reactive)' : '(custom)';
+      $('orbcolorhint').textContent = auto ? '· auto' : '· custom';
       if (!auto) $('orbcolor').value = hueToHex(Number(m.value));
       break;
     }
@@ -91,8 +100,8 @@ function showToast(html, addressed) {
 }
 function showHeard(m) {
   showToast(m.addressed
-    ? `<span class="ht-ico">🎙</span><span>“${esc(m.text)}”</span>`
-    : `<span class="ht-ico">🔇</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`,
+    ? `<span class="ht-ico">${ICONS.mic}</span><span>“${esc(m.text)}”</span>`
+    : `<span class="ht-ico">${ICONS.mute}</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`,
     m.addressed);
 }
 
@@ -125,6 +134,8 @@ function updateUI() {
   lb.classList.toggle('on', listening);
 
   $('interrupt').disabled = !(speaking || agentState === 'active');
+  const showThinking = agentState === 'active' && !speaking && !curAssistant && viewing === null;
+  $('thinkingbar').classList.toggle('hidden', !showThinking);
 }
 
 // ---- chat rendering ----
@@ -146,12 +157,13 @@ function makeMsg(role, text, noAnim, ts) {
   if (ts) d.title = fmtTime(ts);
   const s = document.createElement('span'); s.className = 'msg-text'; s.textContent = text;
   d.appendChild(s);
-  const b = document.createElement('button'); b.className = 'copy'; b.title = 'Copy'; b.textContent = '⧉';
+  const b = document.createElement('button'); b.className = 'copy'; b.title = 'Copy';
+  b.setAttribute('aria-label', 'Copy message'); b.innerHTML = ICONS.copy;
   b.onclick = (ev) => {
     ev.stopPropagation();
     window.overlay.copyText(s.textContent);
-    swapText(b, '✓'); b.classList.add('did');
-    setTimeout(() => { swapText(b, '⧉'); b.classList.remove('did'); }, 900);
+    b.innerHTML = ICONS.check; b.classList.add('did');
+    setTimeout(() => { b.innerHTML = ICONS.copy; b.classList.remove('did'); }, 950);
   };
   d.appendChild(b);
   return { d, s };
@@ -165,12 +177,13 @@ function addMsg(role, text) {
   const stick = role === 'user' || nearBottom();   // your own send always follows to the bottom
   const { d, s } = makeMsg(role, text, false, Date.now() / 1000);
   chat().appendChild(d);
-  if (role === 'assistant') curAssistant = s;
+  if (role === 'assistant') { curAssistant = s; $('thinkingbar').classList.add('hidden'); }
   refreshEmpty(); if (stick) scroll();
 }
 function appendAssistant(t) {
   if (viewing !== null) return;
   if (!curAssistant) addMsg('assistant', '');
+  $('thinkingbar').classList.add('hidden');
   const stick = nearBottom();
   curAssistant.textContent += t;
   refreshEmpty(); if (stick) scroll();
@@ -240,6 +253,17 @@ function fmtTime(sec) {
     : { month: 'short', day: 'numeric', year: 'numeric' };
   return d.toLocaleDateString([], opts);
 }
+function dateBucket(sec) {
+  if (!sec) return 'Older';
+  const d = new Date(sec * 1000), now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayMs = 86400000;
+  const t = d.getTime();
+  if (t >= startToday) return 'Today';
+  if (t >= startToday - dayMs) return 'Yesterday';
+  if (t >= startToday - 7 * dayMs) return 'Previous 7 days';
+  return 'Older';
+}
 function renderSessions() {
   const box = $('sessions'); box.innerHTML = '';
   const q = ($('search').value || '').toLowerCase().trim();
@@ -250,10 +274,17 @@ function renderSessions() {
   const shown = (viewing === null) ? activeId : viewing;   // which one is on screen now
   if (!list.length) {
     const e = document.createElement('div'); e.className = 'sessions-empty';
-    e.textContent = q ? 'No matches.' : 'No conversations yet.\nStart talking and they’ll appear here.';
+    e.textContent = q ? 'No matching conversations.' : 'No conversations yet.\nStart talking and they’ll appear here.';
     box.appendChild(e); return;
   }
+  let lastBucket = null;
   for (const s of list) {
+    const bucket = dateBucket(s.last_ts);
+    if (bucket !== lastBucket) {
+      lastBucket = bucket;
+      const g = document.createElement('div'); g.className = 'sess-group'; g.textContent = bucket;
+      box.appendChild(g);
+    }
     const d = document.createElement('div');
     d.className = 'sess' + (s.id === shown ? ' active' : '');
     d.tabIndex = 0;                                     // keyboard-operable (design §10.6)
@@ -262,7 +293,7 @@ function renderSessions() {
     const t = document.createElement('div'); t.className = 'sess-title'; t.textContent = s.title; d.appendChild(t);
     const mt = document.createElement('div'); mt.className = 'sess-meta';
     mt.textContent = `${fmtTime(s.last_ts)} · ${s.count} msg`; d.appendChild(mt);
-    const del = document.createElement('button'); del.className = 'sess-del'; del.textContent = '✕';
+    const del = document.createElement('button'); del.className = 'sess-del'; del.innerHTML = ICONS.trash;
     del.title = 'Delete'; del.setAttribute('aria-label', 'Delete conversation');
     del.onclick = async (ev) => {
       ev.stopPropagation();
@@ -292,7 +323,8 @@ function memRow(text, onDelete) {
   const d = document.createElement('div'); d.className = 'memitem';
   const s = document.createElement('span'); s.className = 'memtext'; s.textContent = text; d.appendChild(s);
   if (onDelete) {
-    const x = document.createElement('button'); x.className = 'memdel'; x.textContent = '✕'; x.title = 'Forget';
+    const x = document.createElement('button'); x.className = 'memdel'; x.innerHTML = ICONS.trash; x.title = 'Forget';
+    x.setAttribute('aria-label', 'Forget');
     x.onclick = onDelete; d.appendChild(x);
   }
   return d;
@@ -339,10 +371,17 @@ function fillConfig(m) {
   $('shadow').checked = !!m.shadow;
   $('actions').checked = !!m.actions;
   $('hermes').checked = !!m.hermes;
-  // voice / speed / effect pickers (populate option lists once from the catalogs)
-  if (m.voices && $('ttsvoice').options.length === 0)
-    $('ttsvoice').innerHTML = m.voices.map((v) => `<option value="${v[0]}">${v[1]}</option>`).join('');
+  // voice / speed / effect pickers (sync option lists when catalog/backend changes)
+  if (m.voices) {
+    const html = m.voices.map((v) => `<option value="${v[0]}">${v[1]}</option>`).join('');
+    if ($('ttsvoice').innerHTML !== html) $('ttsvoice').innerHTML = html;
+  }
   if (m.voice) $('ttsvoice').value = m.voice;
+  if ($('ttshint')) {
+    $('ttshint').textContent = m.tts_backend === 'openrouter'
+      ? `— ${m.tts_model || 'fish-audio/s3-pro:free'}`
+      : (m.tts_backend ? `— local (${m.tts_backend})` : '');
+  }
   if (m.effects && $('ttseffect').options.length === 0)
     $('ttseffect').innerHTML = m.effects.map((e) => `<option value="${e[0]}">${e[1]}</option>`).join('');
   if (m.effect) $('ttseffect').value = m.effect;
@@ -354,12 +393,19 @@ function fillConfig(m) {
       ? `— running on ${String(m.ocr_effective).toUpperCase()}`
       : '— GPU unavailable, using CPU (install onnxruntime-gpu)';
   }
-  // Speech-recognition device + barge-in
-  if (m.stt_device) $('sttdevice').value = m.stt_device;
-  if (m.stt_effective !== undefined) {
-    $('stthint').textContent = m.stt_gpu
-      ? `— running on ${String(m.stt_effective).toUpperCase()}`
-      : '— GPU unavailable, using CPU';
+  // Speech-recognition backend/device + barge-in
+  const cloudOpt = $('sttdevice').querySelector('option[value="cloud"]');
+  if (cloudOpt && m.stt_model) cloudOpt.textContent = `OpenRouter (${m.stt_model})`;
+  if (m.stt_effective === 'cloud') {
+    $('sttdevice').value = 'cloud';
+    $('stthint').textContent = '· cloud';
+  } else {
+    if (m.stt_device) $('sttdevice').value = m.stt_device;
+    if (m.stt_effective !== undefined) {
+      $('stthint').textContent = m.stt_gpu
+        ? `— running on ${String(m.stt_effective).toUpperCase()}`
+        : '— GPU unavailable, using CPU';
+    }
   }
   if (m.barge_in !== undefined) $('bargein').checked = !!m.barge_in;
   if (m.attention) $('attention').value = m.attention;
@@ -372,7 +418,7 @@ function fillConfig(m) {
   // Orb color (auto = state-reactive default, else a fixed custom hue)
   if (m.orb_color !== undefined) {
     const auto = (m.orb_color === 'auto' || m.orb_color == null);
-    $('orbcolorhint').textContent = auto ? '(auto — reactive)' : '(custom)';
+    $('orbcolorhint').textContent = auto ? '· auto' : '· custom';
     if (!auto) $('orbcolor').value = hueToHex(Number(m.orb_color));
   }
   refreshDirty('model'); refreshDirty('vmodel');
@@ -440,7 +486,6 @@ $('confirm').addEventListener('keydown', (ev) => {
   }
 });
 function answerConfirm(allow) {
-  if (confirmId == null && !localConfirmCb) return;
   if (confirmId != null) { send({ type: 'confirm_response', id: confirmId, allow }); confirmId = null; }
   if (localConfirmCb) { const cb = localConfirmCb; localConfirmCb = null; cb(allow); }
   $('confirm').classList.add('hidden');
@@ -505,11 +550,30 @@ function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Sh
 window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
 $('membtn').onclick = () => showPage($('memory').classList.contains('hidden') ? 'memory' : null);
 $('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
-$('memprofilesave').onclick = () => send({ type: 'set_profile', value: $('memprofile').value.trim() });
+$('memprofilesave').onclick = () => {
+  send({ type: 'set_profile', value: $('memprofile').value.trim() });
+  const btn = $('memprofilesave'); const prev = btn.textContent;
+  btn.textContent = 'Saved ✓';
+  setTimeout(() => { btn.textContent = prev; }, 1200);
+};
+// Settings section navigation (scrolls smoothly and tracks active rail item)
+document.querySelectorAll('.snav').forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll('.snav').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const sec = document.getElementById(btn.dataset.sec);
+    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+});
 // Search: filter titles locally right away, then ask the core for content matches (FTS5,
 // debounced 250ms) and widen the list when they arrive.
 let contentHits = new Set(), searchTimer = null;
+function syncSearchClear() { $('searchclear').classList.toggle('hidden', !$('search').value.trim()); }
+$('searchclear').onclick = () => {
+  $('search').value = ''; contentHits = new Set(); syncSearchClear(); renderSessions(); $('search').focus();
+};
 $('search').oninput = () => {
+  syncSearchClear();
   renderSessions();
   clearTimeout(searchTimer);
   const q = $('search').value.trim();

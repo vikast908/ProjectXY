@@ -23,6 +23,7 @@ def make_client():
         base_url=config.OPENROUTER_BASE_URL,
         api_key=config.OPENROUTER_API_KEY,
         default_headers=config.OPENROUTER_HEADERS,
+        timeout=25.0,
     )
 
 
@@ -42,14 +43,24 @@ class RoundResult:
 
 
 def _retryable(exc: Exception) -> bool:
-    """Transient API failures worth one silent retry: network drops, timeouts,
-    rate limits, and 5xx. Auth/4xx (other than 429) are NOT — they won't heal."""
+    """Transient API failures worth retrying: network drops, timeouts, rate limits,
+    5xx, and OpenRouter SSE mid-stream aborts (body code 504 / 'operation was aborted')."""
     name = type(exc).__name__
     if name in ("APIConnectionError", "APITimeoutError", "RateLimitError",
                 "InternalServerError", "ConnectError", "ReadTimeout", "ConnectTimeout"):
         return True
     status = getattr(exc, "status_code", None)
-    return status is not None and (status == 429 or status >= 500)
+    if status is not None and (status == 429 or status >= 500):
+        return True
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        code = body.get("code")
+        if isinstance(code, int) and (code == 429 or code >= 500):
+            return True
+    if name == "APIError":
+        msg = str(exc).lower()
+        return "aborted" in msg or "timeout" in msg or "temporarily" in msg
+    return False
 
 
 def stream_round(
@@ -63,11 +74,11 @@ def stream_round(
     `effort` overrides config.REASONING_EFFORT for this call (the loop raises it
     during multi-step task execution).
 
-    Transient failures (network blip, 429, 5xx) are retried with backoff — but ONLY
-    while no delta has been surfaced yet: once text streamed to the user/TTS, a
-    retry would re-speak it, so mid-stream failures propagate instead."""
+    Transient failures (network blip, 429, 5xx, router 504 aborts) are retried with
+    backoff — but ONLY while no delta has been surfaced yet: once text streamed to the
+    user/TTS, a retry would re-speak it, so mid-stream failures propagate instead."""
     last_exc: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(4):
         streamed = False
 
         def _delta(t, _on=on_delta):
@@ -79,12 +90,13 @@ def stream_round(
             return _stream_round_once(client, messages, tools, _delta, effort)
         except Exception as e:
             last_exc = e
-            if streamed or attempt == 2 or not _retryable(e):
+            if streamed or attempt == 3 or not _retryable(e):
                 raise
             import time
+            delay = 0.5 * (attempt + 1)
             config.dlog(f"[brain] transient API error ({type(e).__name__}: {e}); "
-                        f"retry {attempt + 1}/2 in {1 + 2 * attempt}s")
-            time.sleep(1 + 2 * attempt)
+                        f"retry {attempt + 1}/3 in {delay:.1f}s")
+            time.sleep(delay)
     raise last_exc or RuntimeError("stream_round: retries exhausted")  # unreachable with attempts>0
 
 
@@ -117,7 +129,17 @@ def _stream_round_once(
         kwargs["stream_options"] = {"include_usage": True}
         kwargs["name"] = "brain-round"
 
-    stream = client.chat.completions.create(**kwargs)
+    try:
+        stream = client.chat.completions.create(**kwargs)
+    except Exception as e:
+        # Router models (e.g. openrouter/free) may find no endpoint when combining
+        # reasoning + tools; retry once without extra_body reasoning on 400/404.
+        if "extra_body" in kwargs and getattr(e, "status_code", None) in (400, 404):
+            config.dlog(f"[brain] retrying without reasoning extra_body ({e})")
+            kwargs.pop("extra_body", None)
+            stream = client.chat.completions.create(**kwargs)
+        else:
+            raise
 
     text_parts: list[str] = []
     partial: dict[int, dict] = {}   # index -> {"id","name","args"}

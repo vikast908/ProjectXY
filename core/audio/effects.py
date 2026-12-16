@@ -61,9 +61,9 @@ def _pitch(x: np.ndarray, semitones: float) -> np.ndarray:
     return y[:len(x)]
 
 
-def _echo(x: np.ndarray, delay: float = 0.22, decay: float = 0.45, repeats: int = 3) -> np.ndarray:
+def _echo(x: np.ndarray, delay: float = 0.22, decay: float = 0.45, repeats: int = 3, sr: int = SR) -> np.ndarray:
     y = x.astype(np.float32).copy()
-    d = int(SR * delay)
+    d = int(sr * delay)
     for k in range(1, repeats + 1):
         s = d * k
         if s >= len(x):
@@ -72,30 +72,30 @@ def _echo(x: np.ndarray, delay: float = 0.22, decay: float = 0.45, repeats: int 
     return _norm(y)
 
 
-def _reverb(x: np.ndarray, dur: float = 0.35, wet: float = 0.32, decay: float = 6.0) -> np.ndarray:
-    n = int(SR * dur)
+def _reverb(x: np.ndarray, dur: float = 0.35, wet: float = 0.32, decay: float = 6.0, sr: int = SR) -> np.ndarray:
+    n = int(sr * dur)
     ir = (_RNG.randn(n) * np.exp(-np.linspace(0, decay, n))).astype(np.float32)
     ir[0] = 1.0
     wetsig = _fftconv(x.astype(np.float32), ir)
     return _norm((1 - wet) * x + wet * wetsig)
 
 
-def _robot(x: np.ndarray, carrier: float = 55.0) -> np.ndarray:
-    t = np.arange(len(x)) / SR
+def _robot(x: np.ndarray, carrier: float = 55.0, sr: int = SR) -> np.ndarray:
+    t = np.arange(len(x)) / sr
     return _norm(x.astype(np.float32) * (0.5 + 0.5 * np.sign(np.sin(2 * np.pi * carrier * t))).astype(np.float32))
 
 
-def _tremolo(x: np.ndarray, rate: float = 5.5, depth: float = 0.5) -> np.ndarray:
-    t = np.arange(len(x)) / SR
+def _tremolo(x: np.ndarray, rate: float = 5.5, depth: float = 0.5, sr: int = SR) -> np.ndarray:
+    t = np.arange(len(x)) / sr
     lfo = (1 - depth) + depth * (0.5 + 0.5 * np.sin(2 * np.pi * rate * t))
     return (x.astype(np.float32) * lfo).astype(np.float32)
 
 
-def _bandpass(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
+def _bandpass(x: np.ndarray, lo: float, hi: float, sr: int = SR) -> np.ndarray:
     """Brick-wall band-pass via rFFT (fine for a voice 'phone/radio' effect)."""
     n = len(x)
     spec = np.fft.rfft(x.astype(np.float32))
-    freqs = np.fft.rfftfreq(n, 1 / SR)
+    freqs = np.fft.rfftfreq(n, 1 / sr)
     spec[(freqs < lo) | (freqs > hi)] = 0
     return np.fft.irfft(spec, n).astype(np.float32)
 
@@ -109,34 +109,34 @@ def _noise(x: np.ndarray, amount: float = 0.015) -> np.ndarray:
 
 
 # --- presets -----------------------------------------------------------------
-def _telephone(x):
-    return _norm(_distort(_bandpass(x, 300, 3400), 1.6))
+def _telephone(x, sr: int = SR):
+    return _norm(_distort(_bandpass(x, 300, 3400, sr=sr), 1.6))
 
 
-def _radio(x):
-    return _norm(_noise(_distort(_bandpass(x, 200, 5000), 2.0), 0.02))
+def _radio(x, sr: int = SR):
+    return _norm(_noise(_distort(_bandpass(x, 200, 5000, sr=sr), 2.0), 0.02))
 
 
-def _horror(x):
-    return _norm(_tremolo(_reverb(_pitch(x, -3.5), dur=0.6, wet=0.4, decay=4.0), rate=6.0, depth=0.35))
+def _horror(x, sr: int = SR):
+    return _norm(_tremolo(_reverb(_pitch(x, -3.5), dur=0.6, wet=0.4, decay=4.0, sr=sr), rate=6.0, depth=0.35, sr=sr))
 
 
-def _drama(x):
-    return _norm(_reverb(_pitch(x, -1.0), dur=0.5, wet=0.35, decay=5.0))
+def _drama(x, sr: int = SR):
+    return _norm(_reverb(_pitch(x, -1.0), dur=0.5, wet=0.35, decay=5.0, sr=sr))
 
 
-def _whisper(x):
-    hp = x.astype(np.float32) - _bandpass(x, 0, 800)        # keep highs (breathy)
+def _whisper(x, sr: int = SR):
+    hp = x.astype(np.float32) - _bandpass(x, 0, 800, sr=sr)        # keep highs (breathy)
     return _norm(0.6 * _noise(hp, 0.03))
 
 
 _EFFECTS = {
-    "none": lambda a: a,
-    "deep": lambda a: _norm(_pitch(a, -4.5)),
-    "chipmunk": lambda a: _norm(_pitch(a, 5.0)),
-    "echo": _echo,
-    "reverb": _reverb,
-    "robot": _robot,
+    "none": lambda a, sr=SR: a,
+    "deep": lambda a, sr=SR: _norm(_pitch(a, -4.5)),
+    "chipmunk": lambda a, sr=SR: _norm(_pitch(a, 5.0)),
+    "echo": lambda a, sr=SR: _echo(a, sr=sr),
+    "reverb": lambda a, sr=SR: _reverb(a, sr=sr),
+    "robot": lambda a, sr=SR: _robot(a, sr=sr),
     "telephone": _telephone,
     "radio": _radio,
     "horror": _horror,
@@ -156,12 +156,12 @@ def names() -> list[str]:
     return [k for k, _ in CATALOG]
 
 
-def apply(name: str, audio: np.ndarray) -> np.ndarray:
+def apply(name: str, audio: np.ndarray, sr: int = SR) -> np.ndarray:
     fn = _EFFECTS.get((name or "none").lower())
     if fn is None:
         return audio.astype(np.float32)
     try:
-        out = fn(audio)
+        out = fn(audio, sr=sr)
         return np.ascontiguousarray(out, dtype=np.float32)
     except Exception:
         return audio.astype(np.float32)      # never let an effect break playback

@@ -1,6 +1,6 @@
 """P0.1 — OpenRouter smoke-test (THE GATE).
 
-Validates deepseek/deepseek-v4-flash before we build anything on top of it:
+Validates config.MODEL (default openrouter/free) before we build anything on top of it:
   (a) text response   (b) tool/function calling   (c) image input (vision)
 
 Run:  python scripts/smoke_test.py

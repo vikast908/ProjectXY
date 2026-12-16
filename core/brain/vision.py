@@ -1,8 +1,7 @@
 """Vision helper (design.md §5): a vision-capable model describes a screenshot
-as TEXT so the text-only brain (deepseek-v4-flash) can reason over it. Called on
-demand from capture_screen — the brain never receives image bytes.
+as TEXT for the brain. Called on demand from capture_screen.
 
-Model: config.VISION_MODEL (default google/gemini-3.1-flash-lite-image).
+Model: config.VISION_MODEL (default openrouter/free).
 Synchronous (OpenRouter/OpenAI SDK) — call via asyncio.to_thread.
 """
 from __future__ import annotations

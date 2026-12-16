@@ -1,18 +1,21 @@
 """Interruptible text-to-speech on a dedicated speaker thread (design.md §7).
 
-Backends (first available wins):
-  1. Kokoro  — natural, local (needs Python 3.11/3.12; won't build on 3.13)
-  2. SAPI    — Windows voices via comtypes; ASYNC speak + purge = instant Stop
-  3. pyttsx3 — last-resort SAPI wrapper (not mid-utterance interruptible)
+Backends (selected by config.TTS_BACKEND, first available wins):
+  1. OpenRouter — cloud TTS (fish-audio/s3-pro:free) over /api/v1/audio/speech
+  2. Kokoro     — natural, local (needs Python 3.11/3.12; won't build on 3.13)
+  3. SAPI       — Windows voices via comtypes; ASYNC speak + purge = instant Stop
+  4. pyttsx3    — last-resort SAPI wrapper (not mid-utterance interruptible)
 
 The core enqueues sentences with speak(); stop() purges current speech AND the
 queue instantly. is_speaking() drives the orb's "speaking" animation.
 """
 from __future__ import annotations
 
+import io
 import queue
 import re
 import threading
+import wave
 
 from core import config
 
@@ -41,6 +44,7 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()   # newlines too — TTS wants one flat sentence
 
 _backend: str | None = None
+_http = None
 _thread: threading.Thread | None = None
 _player: threading.Thread | None = None
 _q: "queue.Queue" = queue.Queue()          # text: (text, gen) tuples, or None to stop the worker
@@ -53,15 +57,32 @@ _spk_lock = threading.Lock()               # makes gen-check + speaking-start at
 _kpipelines: dict = {}                      # lang_code -> KPipeline (one per accent/language)
 
 
+def _openrouter_ready() -> bool:
+    if config.TTS_BACKEND not in ("auto", "openrouter"):
+        return False
+    if not (config.OPENROUTER_API_KEY and config.TTS_MODEL):
+        return False
+    try:
+        __import__("sounddevice")
+        return True
+    except Exception:
+        return False
+
+
 def _resolve() -> str | None:
     global _backend
+    if _openrouter_ready():
+        return "openrouter"
     if _backend is not None:
         return _backend or None
-    for probe, name in (
+    probes = [
         (lambda: (__import__("kokoro"), __import__("sounddevice")), "kokoro"),
         (lambda: __import__("comtypes.client"), "sapi"),
         (lambda: __import__("pyttsx3"), "pyttsx3"),
-    ):
+    ]
+    if config.TTS_BACKEND == "sapi":
+        probes = probes[1:]
+    for probe, name in probes:
         try:
             probe(); _backend = name; return name
         except Exception:
@@ -130,7 +151,7 @@ def _ensure_thread() -> None:
     if _thread is None or not _thread.is_alive():
         _thread = threading.Thread(target=_run, daemon=True)
         _thread.start()
-    if (_player is None or not _player.is_alive()) and _effective_engine() == "kokoro":
+    if (_player is None or not _player.is_alive()) and _effective_engine() in ("openrouter", "kokoro"):
         _player = threading.Thread(target=_play_loop_safe, daemon=True)
         _player.start()
 
@@ -160,7 +181,7 @@ def chime(kind: str) -> None:
         if item is None:
             return
         audio, sr = item
-        if _effective_engine() == "kokoro":
+        if _effective_engine() in ("openrouter", "kokoro"):
             _ensure_thread()                      # the player thread consumes _audio_q
             try:                                  # NEVER block the caller (often the event loop):
                 _audio_q.put_nowait((audio, _gen, sr))   # a full queue just drops the chime
@@ -215,7 +236,7 @@ def _run() -> None:
             continue
         try:
             eng = _effective_engine()
-            if eng == "kokoro":
+            if eng in ("openrouter", "kokoro"):
                 # PIPELINED (design §7): synthesize here, hand audio to the player, and
                 # immediately synthesize the NEXT sentence while this one plays — the
                 # inter-sentence gap becomes ~0 instead of a full synthesis.
@@ -223,12 +244,19 @@ def _run() -> None:
                 _synthesizing.set()          # keeps busy() true through the hand-off gap
                 audio = None
                 try:
-                    audio = _synth_kokoro(text, gen)
+                    if eng == "openrouter":
+                        res = _synth_openrouter(text, gen)
+                        if res is not None:
+                            audio, sr = res
+                        elif gen == _gen and config.TTS_BACKEND == "auto":
+                            audio = _synth_kokoro(text, gen)
+                    else:
+                        audio = _synth_kokoro(text, gen)
                 finally:
                     if audio is None or gen != _gen:
                         _synthesizing.clear()
                 if audio is not None and gen == _gen:
-                    config.dlog(f"[tts] synthesized {text[:60]!r} (kokoro, {sr}Hz)")
+                    config.dlog(f"[tts] synthesized {text[:60]!r} ({eng}, {sr}Hz)")
                     _audio_q.put((audio, gen, sr))   # _synthesizing cleared by the player pickup
             else:
                 # SAPI / pyttsx3: synthesis+playback are fused in the engine — old path.
@@ -318,15 +346,108 @@ def _get_pipeline(lang: str):
 
 
 def warm() -> None:
-    """Preload Kokoro so the first speak isn't slow. Best-effort."""
+    """Preload Kokoro when using local Kokoro so the first speak isn't slow. No-op for OpenRouter."""
     if _resolve() != "kokoro":
         return
     try:
         voice = config.TTS_VOICE or "af_heart"
+        if voice == "default" or not is_kokoro_voice(voice):
+            voice = "af_heart"
         for _ in _get_pipeline(voice[0])("warming up", voice=voice):
             break
     except Exception:
         pass
+
+
+def _get_http():
+    global _http
+    if _http is None:
+        import httpx
+        _http = httpx.Client(timeout=25.0)
+    return _http
+
+
+def is_kokoro_voice(voice: str) -> bool:
+    return any((voice or "").startswith(p) for p in ("af_", "am_", "bf_", "bm_", "hf_", "hm_"))
+
+
+def _synth_openrouter(text: str, gen: int):
+    """Synthesize one sentence via OpenRouter /audio/speech -> (float32 audio, sample_rate)."""
+    import time
+    import numpy as np
+    if gen != _gen:
+        return None
+    headers = {
+        "Authorization": f"Bearer {config.OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+        **config.OPENROUTER_HEADERS,
+    }
+    speed = max(0.5, min(2.0, float(config.TTS_SPEED or 1.0)))
+    payload = {
+        "model": config.TTS_MODEL,
+        "input": text,
+        "response_format": "pcm",
+        "speed": speed,
+    }
+    voice = (config.TTS_VOICE or "").strip()
+    # Skip sending legacy Kokoro voice IDs (e.g. saved in ui_prefs.json) to Fish Audio.
+    if voice and voice != "default" and not is_kokoro_voice(voice):
+        payload["voice"] = voice
+    try:
+        resp = None
+        for attempt in range(2):
+            resp = _get_http().post(
+                f"{config.OPENROUTER_BASE_URL}/audio/speech",
+                headers=headers,
+                json=payload,
+            )
+            if gen != _gen:
+                return None
+            if resp.status_code not in (429, 500, 502, 503, 504) or attempt == 1:
+                break
+            time.sleep(0.4)
+        if resp.status_code >= 400:
+            config.dlog(f"[tts] openrouter HTTP {resp.status_code}: {resp.text[:240]}")
+            print(f"[tts] openrouter synth failed ({resp.status_code}): {resp.text[:200]}")
+            return None
+        raw = resp.content
+        if not raw:
+            return None
+        if raw[:4] == b"RIFF":
+            with wave.open(io.BytesIO(raw), "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                frames = wf.readframes(wf.getnframes())
+            dtype = "<i2" if sw == 2 else "uint8"
+            arr = np.frombuffer(frames, dtype=dtype)
+            if ch > 1:
+                arr = arr.reshape(-1, ch).mean(axis=1)
+            audio = (arr.astype(np.float32) / 32768.0) if sw == 2 else ((arr.astype(np.float32) - 128.0) / 128.0)
+        else:
+            # OpenRouter returns e.g. 'audio/pcm;rate=44100;channels=1' (Fish Audio S3 Pro).
+            # Always honour the header rate/channels so 44.1 kHz isn't played at 24 kHz!
+            ctype = resp.headers.get("content-type", "")
+            rate_m = re.search(r"rate=(\d+)", ctype, re.I)
+            ch_m = re.search(r"channels=(\d+)", ctype, re.I)
+            sr = int(rate_m.group(1)) if rate_m else 44100
+            ch = max(1, int(ch_m.group(1))) if ch_m else 1
+            frame_bytes = 2 * ch
+            trim = len(raw) - (len(raw) % frame_bytes)
+            if trim <= 0:
+                return None
+            arr = np.frombuffer(raw[:trim], dtype="<i2")
+            if ch > 1:
+                arr = arr.reshape(-1, ch).mean(axis=1)
+            audio = arr.astype(np.float32) / 32768.0
+        if (config.TTS_EFFECT or "none") != "none":
+            from core.audio import effects
+            audio = effects.apply(config.TTS_EFFECT, audio, sr=sr)
+        return audio, sr
+    except Exception as e:
+        config.dlog(f"[tts] openrouter synth failed: {e}")
+        print(f"[tts] openrouter synth failed: {e}")
+        return None
 
 
 def _synth_kokoro(text: str, gen: int):
@@ -335,6 +456,8 @@ def _synth_kokoro(text: str, gen: int):
     the next sentence synthesizes while this one plays (design §7 overlap)."""
     import numpy as np
     voice = config.TTS_VOICE or "af_heart"
+    if voice == "default" or not is_kokoro_voice(voice):
+        voice = "af_heart"
     speed = config.TTS_SPEED or 1.0
     pipe = _get_pipeline(voice[0])
     chunks = []
