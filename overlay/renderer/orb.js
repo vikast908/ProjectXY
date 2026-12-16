@@ -336,45 +336,47 @@ const SHADERS = {
     gl_FragColor=vec4(aces(col)+dith(),alpha);
   }`,
 
-  // 8. Contained 3D solar-corona firestorm sphere (high-contrast ember glass + upward plasma tongues)
+  // 8. Volumetric 3D-turbulent living flame — tapered teardrop body, dancing tongues, hot core (no sphere shell)
   flame: HEAD + `
   void main(){
-    vec2 uv=uvpos(); float r=length(uv);
-    float t=iTime*(0.75+1.35*uIntensity);
-    float R=0.77;
-    vec3 base=hue2rgb(uHue-10.0), hot=hue2rgb(uHue+32.0), deep=hue2rgb(uHue-35.0);
-    vec3 col=vec3(0.0); float alpha=0.0;
-    if(r<R){
-      float z=sqrt(max(0.0,R*R-r*r));
-      vec3 n=normalize(vec3(uv,z));
-      float fres=pow(1.0-max(n.z,0.0),2.7);
-      vec3 accum=vec3(0.0); float trans=1.0;
-      for(int i=0;i<18;i++){
-        float fi=float(i)/17.0;
-        vec3 p=vec3(uv,mix(z,-z,fi));
-        vec3 q=p*3.1 + vec3(0.0,-t*1.85,0.0);
-        q.xz=rot2(p.y*2.0+t*0.4)*q.xz;
-        float n1=fbm3(q);
-        float n2=fbm3(q*2.2 - vec3(0.0,t*1.2,0.0));
-        float tongue=pow(smoothstep(0.32,0.84,n1*0.60+n2*0.40),1.85);
-        float radial=smoothstep(R,0.08,length(p));
-        float dens=tongue*radial*(0.28+0.30*uIntensity);
-        vec3 fc=mix(mix(deep*0.75,base,n1), mix(hot,vec3(1.0,0.95,0.85),pow(tongue,1.5)), tongue);
-        accum+=trans*fc*dens*2.45;
-        trans*=(1.0-dens*0.74);
-      }
-      float core=exp(-4.2*r)*(0.55+0.85*uIntensity);
-      float spec=pow(max(dot(n,normalize(vec3(-0.42,0.62,0.72))),0.0),52.0);
-      vec3 body=deep*0.04 + accum + mix(hot,vec3(1.0,0.96,0.88),0.55)*core
-                + mix(base,hot,0.45)*fres*(0.9+1.3*uIntensity) + vec3(1.0)*spec*0.65;
-      float edge=smoothstep(R,R-0.025,r);
-      col=body*edge; alpha=edge*0.98;
-    }
-    float corN=fbm3(vec3(uv*4.5, t*0.9) - vec3(0.0,t*1.4,0.0));
-    float corona=exp(-6.5*max(r-R+0.02,0.0))*(0.25+0.75*corN)*(0.25+0.55*uIntensity)*smoothstep(1.0,R-0.02,r);
-    col+=mix(base,hot,corN)*corona*(1.0-alpha*0.7);
-    alpha=clamp(alpha+corona*0.85,0.0,1.0);
-    gl_FragColor=vec4(aces(col)+dith(),alpha);
+    vec2 uv=uvpos();
+    float t=iTime*(0.85+1.35*uIntensity);
+    // Shift base down slightly so the rising flame fills the canvas symmetrically without clipping top
+    vec2 p=uv + vec2(0.0, 0.10);
+    float h=clamp((p.y + 0.68) / 1.56, 0.0, 1.35);
+    // Taper width: full rounded belly near base, narrowing smoothly into licking flame tongues
+    float width=mix(0.62, 0.11, pow(clamp(h, 0.0, 1.0), 0.72)) * (0.92 + 0.16*uIntensity);
+    // Lateral sway grows with height so the base stays anchored while tips dance
+    float sway=sin(p.y*3.0 - t*3.0)*0.095*pow(h, 1.25);
+    vec2 q=vec2(p.x - sway, p.y);
+    // 3D domain-warped upward advection for organic flickering tongues
+    vec3 np=vec3(q.x*2.6, q.y*2.1 - t*2.1, t*0.45);
+    float n1=fbm3(np);
+    float n2=fbm3(np*2.15 + vec3(n1*1.4, -t*1.6, n1*0.9));
+    float turb=(n1*0.60 + n2*0.40) - 0.45;
+    float dx=(q.x - turb*0.32*smoothstep(0.05, 0.85, h)) / max(width, 0.06);
+    float dy=(p.y - 0.15*turb*h) / 0.78;
+    float d=length(vec2(dx, dy));
+    // Sharp outer silhouette of the flame + bright inner core channel
+    float body=smoothstep(1.02, 0.24, d + 0.28*max(0.0, 0.5-n2)*h);
+    float inner=smoothstep(0.70, 0.06, d) * smoothstep(0.95, 0.08, h);
+    float hotCore=smoothstep(0.42, 0.0, length(vec2(q.x*1.55, (p.y+0.26)*1.25)));
+    // Crisp flame wisps & licking structure
+    float detail=0.65 + 0.55*smoothstep(0.32, 0.80, n1*0.55 + n2*0.45);
+    float f=clamp(body*detail, 0.0, 1.25);
+    vec3 deep=hue2rgb(uHue - 24.0), base=hue2rgb(uHue), hot=hue2rgb(uHue + 26.0);
+    vec3 coreWhite=mix(vec3(0.92), vec3(1.0, 0.96, 0.86), uSat);
+    vec3 col=mix(deep*0.65, base, smoothstep(0.15, 0.65, f));
+    col=mix(col, hot*1.15, smoothstep(0.20, 0.85, inner));
+    col=mix(col, coreWhite*1.25, pow(hotCore, 1.5)*(0.65 + 0.45*uIntensity));
+    col*=(0.85 + 0.75*uIntensity);
+    // Soft ember glow around the flame belly (fades cleanly to zero before canvas edges)
+    float r=length(uv);
+    float glow=exp(-3.8*length(uv + vec2(0.0, 0.10)))*(0.16 + 0.34*uIntensity)*smoothstep(1.0, 0.72, r);
+    col = col*f + base*glow*(1.0 - clamp(f, 0.0, 1.0)*0.7);
+    float mask=smoothstep(1.0, 0.84, r);
+    float alpha=clamp((f*1.15 + glow*0.75)*mask, 0.0, 1.0);
+    gl_FragColor=vec4(aces(col)*mask+dith(), alpha);
   }`,
 
   // 9. Raymarched 3D refractive translucent crystal prism (AA silhouette + jewel depth)
