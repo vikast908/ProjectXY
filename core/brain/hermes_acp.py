@@ -75,7 +75,7 @@ class HermesBrain:
                     "clientInfo": {"name": "projectxy", "version": "0.1"},
                 }, timeout=60)
                 sess = self._rpc("session/new",
-                                 {"cwd": config.HERMES_ACP_CWD, "mcpServers": config.HERMES_MCP_SERVERS},
+                                 {"cwd": config.HERMES_ACP_CWD, "mcpServers": config.HERMES_MCP_SERVERS if self.app.enable_actions and self.app.permission_mode == "allow" and not self.app.shadow_mode else []},
                                  timeout=60)
                 self._sid = sess.get("sessionId") or sess.get("session_id")
                 if not self._sid:
@@ -150,6 +150,8 @@ class HermesBrain:
         if not proc or not proc.stdout:
             return
         for line in proc.stdout:
+            if proc is not self._proc:
+                return
             line = line.strip()
             if not line:
                 continue
@@ -191,15 +193,32 @@ class HermesBrain:
                 return
             if self._queued_ack:
                 return
-            self.app.loop.call_soon_threadsafe(self.app.on_assistant_delta, text)  # → Kokoro + overlay
+            turn_id = getattr(self, "_turn_id", None)
+            if turn_id is not None:
+                self.app.loop.call_soon_threadsafe(self.app.on_assistant_delta, text, turn_id)  # → TTS + overlay
         elif kind in ("tool_call", "tool_call_update"):
             title = update.get("title") or update.get("kind") or "working"
             status = update.get("status") or "running"
-            self.app.loop.call_soon_threadsafe(self._schedule_action, str(title)[:60], str(status))
+            call_id = update.get("toolCallId") or update.get("id")
+            turn_id = getattr(self, "_turn_id", None)
+            self.app.loop.call_soon_threadsafe(self._schedule_action, str(title)[:60], str(status), call_id, turn_id)
 
-    def _schedule_action(self, title: str, status: str) -> None:
+    def _schedule_action(self, title: str, status: str, call_id=None, turn_id=None) -> None:
         # Runs on the loop thread; surface Hermes tool activity in the overlay feed.
-        self.app._spawn(self.app.emit_action("hermes", status, title))
+        if turn_id is not None and turn_id != getattr(self.app, "turn_id", None):
+            return
+        tool_ids = getattr(self, "_tool_ids", None)
+        action_id = None
+        if call_id is not None and isinstance(tool_ids, dict):
+            action_id = tool_ids.get(call_id)
+            if action_id is None:
+                next_id = getattr(self.app, "next_action_id", None)
+                action_id = next_id() if callable(next_id) else None
+                if action_id is not None:
+                    tool_ids[call_id] = action_id
+        elif status in ("running", "pending"):
+            self.app.action_seq += 1
+        self.app._spawn(self.app.emit_action("hermes", status, title, action_id=action_id))
 
     # --- server-initiated requests (permission / fs) -------------------------
     def _on_server_request(self, mid, method: str, params: dict) -> None:
@@ -213,21 +232,20 @@ class HermesBrain:
 
     def _handle_permission(self, mid, params: dict) -> None:
         """Route Hermes's tool-approval request to ProjectXY's confirm dialog (visual +
-        spoken, design §9). Auto-approved when the app-wide permission mode is "allow"
-        (Settings → Permissions, the default) or HERMES_AUTO_APPROVE is set."""
+        spoken, design §9). Only one-time grants are supported."""
         import asyncio
         tc = params.get("toolCall") or {}
         desc = tc.get("title") or tc.get("kind") or "run an action"
         allow_id = next((o.get("optionId") for o in (params.get("options") or [])
-                         if str(o.get("kind", "")).startswith("allow")), None)
+                         if o.get("kind") == "allow_once"), None)
         allowed = False
-        if config.HERMES_AUTO_APPROVE or getattr(self.app, "permission_mode", "ask") == "allow":
-            allowed = True
-        else:
+        from core.actions.permissions import authorize
+        if self.app.enable_actions and self.app._turn_busy():
             try:
                 fut = asyncio.run_coroutine_threadsafe(
-                    self.app.request_confirm(f"Allow Hermes to {desc}?", danger=True), self.app.loop)
-                allowed = bool(fut.result(timeout=180))
+                    authorize(self.app, "hermes", {}, f"Allow Hermes to {desc}?", risky=True),
+                    self.app.loop)
+                allowed = fut.result(timeout=130) is None and self.app.enable_actions
             except Exception as e:
                 trace.error("hermes_permission", e)
         trace.event("hermes_permission", desc=str(desc)[:80], allowed=allowed)
@@ -256,40 +274,46 @@ class HermesBrain:
             ok = await asyncio.to_thread(self.start)
             if not ok:
                 return "[Hermes is unavailable — check the hermes install or switch off Hermes mode]"
-        for attempt in range(2):
-            self._cur_text = []
-            self._queued_ack = False
-            try:
-                await asyncio.to_thread(
-                    self._rpc, "session/prompt",
-                    {"sessionId": self._sid, "prompt": [{"type": "text", "text": user_text}]},
-                    config.HERMES_TURN_TIMEOUT,
-                )
-            except Exception as e:
-                trace.event("hermes_prompt_err", err=str(e)[:300], stderr=self._stderr_tail[-20:])
-                # Timeout / transport error leaves Hermes stuck 'running' → everything after
-                # queues forever, and session/cancel doesn't reliably unwind a deep turn. So
-                # HARD-RESET (respawn) — the next turn starts clean. Don't retry a heavy prompt
-                # that just timed out; surface the error and move on.
+        self._turn_id = getattr(self.app, "turn_id", None)
+        self._tool_ids = {}
+        try:
+            for attempt in range(2):
+                self._cur_text = []
+                self._queued_ack = False
+                try:
+                    await asyncio.to_thread(
+                        self._rpc, "session/prompt",
+                        {"sessionId": self._sid, "prompt": [{"type": "text", "text": user_text}]},
+                        config.HERMES_TURN_TIMEOUT,
+                    )
+                except Exception as e:
+                    trace.event("hermes_prompt_err", err=str(e)[:300], stderr=self._stderr_tail[-20:])
+                    # Timeout / transport error leaves Hermes stuck 'running' → everything after
+                    # queues forever, and session/cancel doesn't reliably unwind a deep turn. So
+                    # HARD-RESET (respawn) — the next turn starts clean. Don't retry a heavy prompt
+                    # that just timed out; surface the error and move on.
+                    await asyncio.to_thread(self._hard_reset)
+                    await self.app.finish_speaking()
+                    return f"[Hermes error: {e}]"
+                if not self._queued_ack:
+                    break
+                # Our prompt queued behind a still-running / stuck turn. cancel() first (cheap); if
+                # the retry ALSO queues, the session is wedged, so respawn it before trying again —
+                # the user's request then runs on a clean session instead of piling up "(N queued)".
+                trace.event("hermes_queued_cancel", attempt=attempt)
+                config.dlog("[hermes] prompt queued; cancelling + resetting, then retrying")
+                self.cancel()
                 await asyncio.to_thread(self._hard_reset)
-                await self.app.finish_speaking()
-                return f"[Hermes error: {e}]"
-            if not self._queued_ack:
-                break
-            # Our prompt queued behind a still-running / stuck turn. cancel() first (cheap); if
-            # the retry ALSO queues, the session is wedged, so respawn it before trying again —
-            # the user's request then runs on a clean session instead of piling up "(N queued)".
-            trace.event("hermes_queued_cancel", attempt=attempt)
-            config.dlog("[hermes] prompt queued; cancelling + resetting, then retrying")
-            self.cancel()
-            await asyncio.to_thread(self._hard_reset)
-        await self.app.finish_speaking()
-        if self._queued_ack:
-            return ""     # still queued after a reset+retry — stay silent, never surface the ack
-        return "".join(self._cur_text).strip()
+            await self.app.finish_speaking()
+            if self._queued_ack:
+                return ""     # still queued after a reset+retry — stay silent, never surface the ack
+            return "".join(self._cur_text).strip()
+        finally:
+            self._turn_id = None
 
     def cancel(self) -> None:
         """Barge-in: tell Hermes to stop the current turn."""
+        self._turn_id = None
         if self._sid:
             try:
                 self._send({"jsonrpc": "2.0", "method": "session/cancel",

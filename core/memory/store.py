@@ -53,6 +53,11 @@ class Store:
                 role TEXT NOT NULL,          -- user | assistant
                 text TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS requests (
+                request_id TEXT PRIMARY KEY,
+                created REAL NOT NULL,
+                accepted INTEGER
+            );
             CREATE TABLE IF NOT EXISTS actions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts REAL NOT NULL, tool TEXT NOT NULL, args TEXT, status TEXT, result TEXT
@@ -188,6 +193,10 @@ class Store:
             "last_ts": r["last_ts"] or r["started_at"], "count": r["count"],
         } for r in rows]
 
+    def has_session(self, session_id: int) -> bool:
+        with self._lock:
+            return self.conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is not None
+
     def delete_session(self, session_id: int) -> None:
         with self._lock:
             if self._fts:
@@ -213,17 +222,17 @@ class Store:
     def session_turns(self, session_id: int) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT role, text, ts FROM turns WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
-        return [{"role": r["role"], "text": r["text"], "ts": r["ts"]} for r in rows]
+                "SELECT id, role, text, ts FROM turns WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
+        return [{"id": r["id"], "role": r["role"], "text": r["text"], "ts": r["ts"]} for r in rows]
 
     def recent_turns(self, session_id: Optional[int], limit: int = 40) -> list[dict]:
         if session_id is None:
             return []
         with self._lock:
             rows = self.conn.execute(
-                "SELECT role, text, ts FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?",
+                "SELECT id, role, text, ts FROM turns WHERE session_id=? ORDER BY id DESC LIMIT ?",
                 (session_id, limit)).fetchall()
-        return [{"role": r["role"], "text": r["text"], "ts": r["ts"]} for r in reversed(rows)]
+        return [{"id": r["id"], "role": r["role"], "text": r["text"], "ts": r["ts"]} for r in reversed(rows)]
 
     def search_turns(self, query: str, limit: int = 6) -> list[dict]:
         """Episodic recall over ALL past turns. FTS5 when available, else LIKE."""
@@ -236,17 +245,17 @@ class Store:
                     # ORDER BY rank => FTS5 bm25 relevance (best matches first), not
                     # arbitrary rowid order. OR across tokens keeps recall broad.
                     rows = self.conn.execute(
-                        "SELECT session_id, text FROM turns_fts WHERE turns_fts MATCH ? "
+                        "SELECT rowid AS id, session_id, text FROM turns_fts WHERE turns_fts MATCH ? "
                         "ORDER BY rank LIMIT ?",
-                        (" OR ".join(toks), limit)).fetchall()
+                        (" OR ".join(f'"{t}"' for t in toks), limit)).fetchall()
                 else:
                     like = "%" + max(toks, key=len) + "%"
                     rows = self.conn.execute(
-                        "SELECT session_id, text FROM turns WHERE text LIKE ? ORDER BY id DESC LIMIT ?",
+                        "SELECT id, session_id, text FROM turns WHERE text LIKE ? ORDER BY id DESC LIMIT ?",
                         (like, limit)).fetchall()
             except sqlite3.OperationalError:
                 return []
-        return [{"session_id": r["session_id"], "text": r["text"]} for r in rows]
+        return [{"id": r["id"], "session_id": r["session_id"], "text": r["text"]} for r in rows]
 
     # --- facts (semantic) ----------------------------------------------
     def add_fact(self, kind: str, text: str, weight: float = 1.0,
@@ -274,7 +283,7 @@ class Store:
         where = "" if include_superseded else "WHERE valid_to IS NULL"
         with self._lock:
             rows = self.conn.execute(
-                f"SELECT id, ts, kind, text, weight, keywords FROM mem_facts {where} "
+                f"SELECT id, ts, kind, text, weight, keywords, source_session FROM mem_facts {where} "
                 "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
@@ -362,7 +371,7 @@ class Store:
     def get_lessons(self, limit: int = 500) -> list[dict]:
         with self._lock:
             rows = self.conn.execute(
-                "SELECT id, ts, context, mistake, correction, tool, hits, keywords FROM mem_lessons "
+                "SELECT id, ts, context, mistake, correction, tool, hits, keywords, source_session FROM mem_lessons "
                 "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
@@ -399,7 +408,23 @@ class Store:
         return {"facts": f, "lessons": l, "sessions": s}
 
     # --- actions --------------------------------------------------------
+    def reserve_request(self, request_id: str) -> bool:
+        """Record intent before dispatch. No text, parameters or credentials."""
+        with self._lock, self.conn:
+            row = self.conn.execute(
+                "INSERT OR IGNORE INTO requests(request_id,created) VALUES (?,?)",
+                (request_id, time.time()))
+            return row.rowcount == 1
+
+    def finish_request(self, request_id: str, accepted: bool):
+        with self._lock, self.conn:
+            self.conn.execute("UPDATE requests SET accepted=? WHERE request_id=?",
+                              (int(accepted), request_id))
+            self.conn.execute("DELETE FROM requests WHERE created < ?", (time.time() - 86400 * 30,))
+
     def log_action(self, tool: str, args: str, status: str, result: str = "") -> None:
+        if not config.VERBOSE_DIAGNOSTICS:
+            args, result = "{}", ""
         with self._lock:
             self.conn.execute(
                 "INSERT INTO actions(ts, tool, args, status, result) VALUES (?,?,?,?,?)",

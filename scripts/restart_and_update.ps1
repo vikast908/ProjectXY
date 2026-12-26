@@ -1,7 +1,7 @@
 # ProjectXY (Jarvis): stop the app, update Hermes, restart the app.
 # Invoked by Desktop\hermes.bash (or run directly). Safe to re-run anytime.
 $ErrorActionPreference = "SilentlyContinue"
-$root = "C:\Users\vikas\OneDrive\Documents\MY PROJECTS GITHUB\ProjectXY"
+$root = Split-Path $PSScriptRoot -Parent
 $py   = "$root\.venv312\Scripts\python.exe"
 
 # Maintenance marker: tells scripts\supervisor.ps1 this stop is INTENTIONAL, so it
@@ -9,13 +9,17 @@ $py   = "$root\.venv312\Scripts\python.exe"
 New-Item -ItemType File -Path "$root\data\.maintenance" -Force | Out-Null
 
 Write-Host "== Stopping ProjectXY (core, engine workers, overlay)..." -ForegroundColor Cyan
-Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-  Where-Object { $_.CommandLine -match 'core\.main|_worker|mcp_actuators' } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-Get-Process electron | Stop-Process -Force
-
-Write-Host "== Stopping Hermes (so 'hermes update' isn't blocked by a locked exe)..." -ForegroundColor Cyan
-Get-Process hermes | Stop-Process -Force
+$epFile = "$root\data\core-endpoint.json"
+if (Test-Path $epFile) {
+  $endpoint = Get-Content -LiteralPath $epFile -Raw | ConvertFrom-Json
+  if ($endpoint.pid) {
+    Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$endpoint.pid)" |
+      Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -match ' -m core\.main( |$)' } |
+      ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  }
+}
+Get-Process -Name electron | Where-Object { $_.Path -eq "$root\overlay\node_modules\electron\dist\electron.exe" } |
+  Stop-Process -Force
 Start-Sleep -Seconds 2
 
 Write-Host "== Syncing Hermes to the latest (NousResearch/hermes-agent)..." -ForegroundColor Cyan
@@ -40,9 +44,10 @@ if ($before -and $after) {
 Write-Host "== Starting core..." -ForegroundColor Cyan
 Start-Process -FilePath $py -ArgumentList "-m","core.main" -WorkingDirectory $root -WindowStyle Hidden
 Start-Sleep -Seconds 6
-if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) {
-  Write-Host "   core is up on ws://127.0.0.1:8765" -ForegroundColor Green
-} else { Write-Host "   WARN: core did not bind :8765 yet" -ForegroundColor Yellow }
+& $py "$root\scripts\core_health.py"
+if ($LASTEXITCODE -eq 0) {
+  Write-Host "   core authenticated" -ForegroundColor Green
+} else { Write-Host "   WARN: core not ready" -ForegroundColor Yellow }
 
 Write-Host "== Starting overlay..." -ForegroundColor Cyan
 Start-Process -FilePath "npm.cmd" -ArgumentList "start" -WorkingDirectory "$root\overlay" -WindowStyle Hidden

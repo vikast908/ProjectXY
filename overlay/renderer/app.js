@@ -1,7 +1,7 @@
 // Control panel — chat history (sessions sidebar) + configuration + controls.
 // Owns its own WebSocket to the core (the core broadcasts to every client).
 
-const WS_URL = 'ws://127.0.0.1:8765';
+
 const $ = (id) => document.getElementById(id);
 if (navigator.userAgent.includes('Electron')) document.body.classList.add('is-electron');
 
@@ -13,7 +13,7 @@ const ICONS = {
   mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V5a3 3 0 0 0-5.94-.6M17 16.95A7 7 0 0 1 5 12v-2M19 10v2a7 7 0 0 1-.11 1.23M12 19v3"/></svg>',
 };
 
-let ws = null;
+let online = false;
 let agentState = 'off';   // off | listening | active | paused
 let listening = false;    // open-mic session on/off (from 'recording')
 let speaking = false;     // TTS playing
@@ -24,34 +24,97 @@ let saved = { model: '', vmodel: '' };   // last server-confirmed model values (
 // sessions
 let sessionsList = [];     // [{id, title, last_ts, started_at, count}]
 let activeId = null;       // the live conversation's session id (null = none yet)
+let returning = false;
 let viewing = null;        // if set, we're read-only viewing a PAST session id
 
-// ---- websocket ----
-function connect() {
-  ws = new WebSocket(WS_URL);
-  ws.onopen = () => {
-    $('conn').textContent = 'online'; $('conn').className = 'conn on';
-    document.body.classList.remove('offline');
-    send({ type: 'get_history' });          // belt-and-suspenders: don't rely on connect race
-    send({ type: 'get_config' });
-    send({ type: 'list_sessions' });
-  };
-  ws.onclose = () => {
-    $('conn').textContent = 'offline'; $('conn').className = 'conn off';
-    document.body.classList.add('offline');          // dims the composer's action buttons
-    setTimeout(connect, 1000);
-  };
-  ws.onmessage = (e) => handle(JSON.parse(e.data));
+const pending = new Map();
+let noticeTimer, routeText = '', sending = false, previewId = null, previewTimer;
+function notice(text) {
+  clearTimeout(noticeTimer);
+  $('notice').textContent = text;
+  $('notice').classList.remove('hidden');
+  noticeTimer = setTimeout(() => $('notice').classList.add('hidden'), 4500);
 }
-// Returns whether the message actually left — callers that must not lose user input
-// (the composer) check it instead of silently dropping into a closed socket.
-function send(o) {
-  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(o)); return true; }
-  return false;
+function send(o, onAck) {
+  if (!online) { notice('Offline. Your changes have not been sent.'); return false; }
+  const requestId = crypto.randomUUID();
+  const timer = setTimeout(() => settle({ requestId, ok: false, error: 'No confirmation received. Check before retrying.' }), 15000);
+  pending.set(requestId, { timer, onAck });
+  window.overlay.command({ ...o, requestId });
+  return true;
 }
-
+function settle(m) {
+  const item = pending.get(m.requestId);
+  if (item) {
+    clearTimeout(item.timer);
+    pending.delete(m.requestId);
+    item.onAck?.(m.ok);
+  }
+  if (!m.ok) notice(m.error);
+}
+function connection(up) {
+  online = up;
+  $('conn').textContent = up ? 'online' : 'reconnecting';
+  $('conn').className = 'conn ' + (up ? 'on' : 'off');
+  document.body.classList.toggle('offline', !up);
+  if (!up) {
+    for (const requestId of pending.keys()) settle({ requestId, ok: false, error: 'Connection lost. Check before retrying.' });
+    listening = speaking = false;
+    agentState = 'off';
+    if (confirmId != null || localConfirmCb) closeConfirm();
+    closePreview();
+  }
+  updateUI();
+}
+function closePreview() {
+  clearInterval(previewTimer);
+  previewId = null;
+  $('preview').classList.add('hidden');
+  updateUI();
+}
+function preview(m) {
+  if (previewId === m.id) return;
+  previewId = m.id;
+  $('preview').classList.remove('hidden');
+  updateUI();
+  const end = performance.now() + m.seconds * 1000;
+  const draw = () => {
+    $('preview-label').textContent = m.desc + ' · ' + Math.max(0, Math.ceil((end - performance.now()) / 1000)) + 's';
+  };
+  draw();
+  previewTimer = setInterval(draw, 200);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!document.hidden && previewId === m.id) send({ type: 'preview_visible', id: m.id });
+  }));
+}
+$('cancel-step').onclick = () => send({ type: 'cancel_action', id: previewId });
+async function consent(m) {
+  window.overlay.showApp();
+  $('choose-local').classList.remove('hidden');
+  const ok = await uiConfirm({ title: 'Choose speech recognition',
+    question: 'OpenRouter receives captured speech for transcription before Jarvis checks the wake phrase. Local speech keeps audio on this PC. The brain may still receive text.',
+    allowLabel: 'Use cloud speech', denyLabel: 'Cancel' });
+  $('choose-local').classList.add('hidden');
+  if (ok) send({ type: 'consent_cloud', model: m.model });
+}
+$('choose-local').onclick = () => {
+  answerConfirm(false);
+  send({ type: 'set_stt_device', value: 'auto' }, ok => {
+    if (ok) send({ type: 'set_tts_backend', value: 'kokoro' }, saved => {
+      if (saved) notice('Local speech selected. Press Listen when ready.');
+    });
+  });
+};
 function handle(m) {
   switch (m.type) {
+    case 'connection': connection(m.online); break;
+    case 'ack': settle(m); break;
+    case 'notice': notice(m.text); break;
+    case 'cloud_consent': consent(m); break;
+    case 'decision_closed':
+      if (confirmId === m.id) closeConfirm();
+      if (previewId === m.id) closePreview();
+      break;
     case 'state': agentState = m.state; updateUI(); break;
     case 'recording': listening = m.on; updateUI(); break;
     case 'speaking': speaking = m.on; updateUI(); break;
@@ -68,19 +131,28 @@ function handle(m) {
     case 'memory_state': $('memtoggle').checked = !!m.on; break;
     case 'memory': renderMemory(m); break;
     case 'history':                            // the live/current session's turns
-      viewing = null; hideBanner(); renderTurns(m.turns || []); renderSessions(); break;
+      if (viewing !== null && !returning) break;
+      if ('sessionId' in m) activeId = m.sessionId ?? null;
+      returning = false; viewing = null; hideBanner(); renderTurns(m.turns || []);
+      if (m.partial) appendAssistant(m.partial);
+      renderSessions(); break;
     case 'session_detail':                     // a past session, read-only view
-      viewing = m.id; renderTurns(m.turns || []); showBanner(); renderSessions(); break;
+      viewing = m.id; renderTurns(m.turns || []); showBanner(); renderSessions();
+      if ($('search').value.trim() && matches[m.id]) {
+        const match = chat().querySelector('[data-turn="' + Number(matches[m.id].turn) + '"]');
+        match?.scrollIntoView({ block: 'center' });
+      }
+      break;
     case 'transcript': addMsg(m.role, m.text); break;
     case 'assistant_delta': appendAssistant(m.text); break;
     case 'answer': finalizeAssistant(m.text); break;
-    case 'action': addSystem(`${m.status}: ${m.desc}`, m.status); break;
+    case 'action': if (m.status === 'preview') { preview(m); break; } addActivity(`${m.status}: ${m.desc}`, m.status, m.actionId); break;
     case 'confirm_request': onConfirm(m); break;
     case 'heard': showHeard(m); break;          // open-mic speech (incl. ignored/unaddressed)
     case 'search_results':                      // content hits for the sidebar search (FTS5)
-      if (m.q === $('search').value.trim()) { contentHits = new Set(m.ids || []); renderSessions(); }
+      if (m.q === $('search').value.trim()) { contentHits = new Set(m.ids || []); matches = m.matches || {}; renderSessions(); }
       break;
-    case 'ready': addSystem('ready — models warmed', 'done'); break;
+    case 'ready': $('conn').textContent = 'ready'; break;
   }
 }
 
@@ -101,24 +173,11 @@ function showToast(html, addressed) {
 function showHeard(m) {
   showToast(m.addressed
     ? `<span class="ht-ico">${ICONS.mic}</span><span>“${esc(m.text)}”</span>`
-    : `<span class="ht-ico">${ICONS.mute}</span><span>heard — say <b>“Jarvis”</b> to talk to me: “${esc(m.text)}”</span>`,
+    : 'Waiting for “Jarvis”',
     m.addressed);
 }
 
 // ---- state → UI ----
-// Blur-crossfade a small text change (statepill label, copy glyph) — an instant glyph swap
-// reads as two states snapping; 90ms of blur bridges them into one object transforming.
-// Retargetable: a second swap mid-flight just updates the destination.
-function swapText(el, next) {
-  if (el.textContent === next && el._swapTo == null) return;
-  el._swapTo = next;
-  if (el._swapT) return;
-  el.classList.add('swapping');
-  el._swapT = setTimeout(() => {
-    el.textContent = el._swapTo; el._swapTo = null; el._swapT = null;
-    el.classList.remove('swapping');
-  }, 90);
-}
 function updateUI() {
   const pill = $('statepill');
   let label = 'Idle', cls = 'idle';
@@ -126,14 +185,15 @@ function updateUI() {
   else if (agentState === 'active') { label = 'Thinking'; cls = 'thinking'; }
   else if (listening) { label = 'Listening'; cls = 'listening'; }
   else if (agentState === 'paused') { label = 'Paused'; cls = 'paused'; }
-  swapText(pill, label); pill.className = 'statepill ' + cls;
+  pill.textContent = online ? label : 'Offline';
+  $('route').textContent = viewing !== null ? 'Read only · Resume to reply' : online ? (listening ? 'Mic on' : 'Mic off') + routeText : 'Offline · mic state unknown'; pill.className = 'statepill ' + cls;
 
   const lb = $('listen');
   $('listen-label').textContent = listening ? 'Listening' : 'Listen';
   lb.title = listening ? 'Stop the open mic' : 'Start the open mic';
   lb.classList.toggle('on', listening);
 
-  $('interrupt').disabled = !(speaking || agentState === 'active');
+  $('interrupt').disabled = !(speaking || agentState === 'active' || previewId !== null || confirmId !== null);
   const showThinking = agentState === 'active' && !speaking && !curAssistant && viewing === null;
   $('thinkingbar').classList.toggle('hidden', !showThinking);
 }
@@ -161,9 +221,11 @@ function makeMsg(role, text, noAnim, ts) {
   b.setAttribute('aria-label', 'Copy message'); b.innerHTML = ICONS.copy;
   b.onclick = (ev) => {
     ev.stopPropagation();
-    window.overlay.copyText(s.textContent);
+    try { window.overlay.copyText(s.textContent); } catch { notice('Copy failed. Select the message text to copy it.'); return; }
     b.innerHTML = ICONS.check; b.classList.add('did');
-    setTimeout(() => { b.innerHTML = ICONS.copy; b.classList.remove('did'); }, 950);
+    b.setAttribute('aria-label', 'Copied');
+    clearTimeout(b.copyTimer);
+    b.copyTimer = setTimeout(() => { b.innerHTML = ICONS.copy; b.classList.remove('did'); b.setAttribute('aria-label', 'Copy message'); }, 950);
   };
   d.appendChild(b);
   return { d, s };
@@ -178,7 +240,7 @@ function addMsg(role, text) {
   const { d, s } = makeMsg(role, text, false, Date.now() / 1000);
   chat().appendChild(d);
   if (role === 'assistant') { curAssistant = s; $('thinkingbar').classList.add('hidden'); }
-  refreshEmpty(); if (stick) scroll();
+  refreshEmpty(); if (stick) scroll(); else $('latest').classList.remove('hidden');
 }
 function appendAssistant(t) {
   if (viewing !== null) return;
@@ -186,9 +248,14 @@ function appendAssistant(t) {
   $('thinkingbar').classList.add('hidden');
   const stick = nearBottom();
   curAssistant.textContent += t;
-  refreshEmpty(); if (stick) scroll();
+  refreshEmpty(); if (stick) scroll(); else $('latest').classList.remove('hidden');
 }
-function finalizeAssistant(t) { if (viewing !== null) return; if (curAssistant && !curAssistant.textContent.trim() && t) curAssistant.textContent = t; curAssistant = null; }
+function finalizeAssistant(t) {
+  if (viewing !== null) return;
+  if (t && !curAssistant) addMsg('assistant', t);
+  else if (t && curAssistant.textContent !== t) curAssistant.textContent = t;
+  curAssistant = null;
+}
 function addSystem(text, kind) {
   if (viewing !== null) return;
   if (kind) { addActivity(text, kind); return; }   // action-status lines collapse into one block
@@ -199,7 +266,7 @@ function addSystem(text, kind) {
 // Consecutive action lines ("running: …", "done: …") used to spam the chat one centered
 // line each. They now collapse into ONE quiet pill — latest step + a count — that expands
 // to the full step list on click. Any normal message ends the group; the next task starts a new one.
-function addActivity(text, kind) {
+function addActivity(text, kind, actionId) {
   const stick = nearBottom();
   let g = chat().lastElementChild;
   if (!g || !g.classList.contains('activity')) {
@@ -211,14 +278,18 @@ function addActivity(text, kind) {
     const at = document.createElement('span'); at.className = 'atext';
     const ac = document.createElement('span'); ac.className = 'acount';
     line.append(spin, done, at, ac);
-    line.onclick = () => g.classList.toggle('open');
+    line.setAttribute('aria-expanded', 'false');
+    line.onclick = () => line.setAttribute('aria-expanded', String(g.classList.toggle('open')));
     const steps = document.createElement('div'); steps.className = 'activity-steps';
     g.append(line, steps);
     chat().appendChild(g);
   }
   const steps = g.querySelector('.activity-steps');
-  const st = document.createElement('div'); st.textContent = text;
-  if (kind === 'error' || kind === 'failed') st.className = 'st-error';
+  const st = (actionId && [...steps.children].find(row => row.dataset.id === actionId)) || document.createElement('div');
+  if (actionId) st.dataset.id = actionId;
+  st.className = '';
+  st.textContent = text;
+  if (['error','failed','denied','unknown'].includes(kind)) st.className = 'st-error';
   else if (['done', 'completed', 'success'].includes(kind)) st.className = 'st-done';
   steps.appendChild(st);
   g.querySelector('.atext').textContent = text;
@@ -227,16 +298,20 @@ function addActivity(text, kind) {
   // Terminal statuses stop the spinner and show an end icon. Include the Hermes/ACP
   // statuses ("completed"/"success"/"failed") — omitting them left the loader spinning
   // forever on Hermes turns. Errors get a red ✗; everything else a ✓.
-  const FAIL = ['error', 'failed'];
+  const FAIL = ['error', 'failed', 'denied', 'unknown'];
   const TERMINAL = ['done', 'stopped', 'canceled', 'cancelled', 'killed', 'completed', 'success', ...FAIL];
   g.classList.toggle('done', TERMINAL.includes(kind));
   g.classList.toggle('error', FAIL.includes(kind));
-  g.querySelector('.adone').textContent = FAIL.includes(kind) ? '✗' : '✓';
-  refreshEmpty(); if (stick) scroll();
+  g.querySelector('.adone').textContent = FAIL.includes(kind) ? '✗' : ['stopped','canceled','cancelled','killed'].includes(kind) ? '–' : '✓';
+  refreshEmpty(); if (stick) scroll(); else $('latest').classList.remove('hidden');
 }
 function renderTurns(turns) {
   chat().innerHTML = ''; curAssistant = null;
-  for (const t of turns) chat().appendChild(makeMsg(t.role, t.text, true, t.ts).d);   // bulk: no entrance replay
+  for (const t of turns) {
+    const row = makeMsg(t.role, t.text, true, t.ts).d;
+    row.dataset.turn = t.id;
+    chat().appendChild(row);
+  }   // bulk: no entrance replay
   refreshEmpty(); scroll();
 }
 
@@ -265,7 +340,11 @@ function dateBucket(sec) {
   return 'Older';
 }
 function renderSessions() {
-  const box = $('sessions'); box.innerHTML = '';
+  const box = $('sessions');
+  const prevScroll = box.scrollTop;
+  const focused = document.activeElement;
+  const focusedId = focused?.dataset?.sessionId ? Number(focused.dataset.sessionId) : null;
+  box.innerHTML = '';
   const q = ($('search').value || '').toLowerCase().trim();
   // Title match is instant; contentHits arrives async from the core's FTS5 over all turns,
   // so searching finds the conversation where something was SAID, not just its title.
@@ -287,36 +366,51 @@ function renderSessions() {
     }
     const d = document.createElement('div');
     d.className = 'sess' + (s.id === shown ? ' active' : '');
+    d.dataset.sessionId = s.id;
     d.tabIndex = 0;                                     // keyboard-operable (design §10.6)
     d.setAttribute('role', 'button');
     if (s.summary) d.title = s.summary;                 // dreaming summary as hover detail
     const t = document.createElement('div'); t.className = 'sess-title'; t.textContent = s.title; d.appendChild(t);
     const mt = document.createElement('div'); mt.className = 'sess-meta';
     mt.textContent = `${fmtTime(s.last_ts)} · ${s.count} msg`; d.appendChild(mt);
+    if (q && matches[s.id]) mt.textContent = matches[s.id].snippet;
     const del = document.createElement('button'); del.className = 'sess-del'; del.innerHTML = ICONS.trash;
     del.title = 'Delete'; del.setAttribute('aria-label', 'Delete conversation');
     del.onclick = async (ev) => {
       ev.stopPropagation();
       if (await uiConfirm({ title: 'Delete conversation', danger: true,
-                            question: `Delete “${s.title}” permanently?`,
+                            question: `Delete “${s.title}” permanently? Learned memories and diagnostic records are kept separately.`,
                             allowLabel: 'Delete', denyLabel: 'Cancel' }))
-        send({ type: 'delete_session', id: s.id });
+        send({ type: 'delete_session', id: s.id }, ok => { if (ok && viewing === s.id) changeChat({ type: 'get_history' }); });
     };
     d.appendChild(del);
     d.onclick = () => openSession(s.id);
     d.onkeydown = (ev) => {
+      if (ev.target !== d) return;
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openSession(s.id); }
       else if (ev.key === 'Delete') { ev.preventDefault(); del.onclick(ev); }
     };
     box.appendChild(d);
   }
+  box.scrollTop = prevScroll;
+  if (focusedId !== null) {
+    box.querySelector(`.sess[data-session-id="${focusedId}"]`)?.focus({ preventScroll: true });
+  }
 }
 function openSession(id) {
-  if (id === activeId) { send({ type: 'get_history' }); }   // back to the live one
+  if (id === activeId) { changeChat({ type: 'get_history' }); }   // back to the live one
   else { send({ type: 'get_session', id }); }               // view a past one (read-only)
 }
-function showBanner() { $('viewbanner').classList.remove('hidden'); }
-function hideBanner() { $('viewbanner').classList.add('hidden'); }
+function showBanner() {
+  $('viewbanner').classList.remove('hidden');
+  $('typebox').disabled = $('sendbtn').disabled = $('listen').disabled = true;
+  $('route').textContent = 'Read only · Resume to reply';
+}
+function hideBanner() {
+  $('viewbanner').classList.add('hidden');
+  $('typebox').disabled = $('sendbtn').disabled = $('listen').disabled = false;
+  updateUI();
+}
 
 // ---- memory panel ----
 function memRow(text, onDelete) {
@@ -325,7 +419,10 @@ function memRow(text, onDelete) {
   if (onDelete) {
     const x = document.createElement('button'); x.className = 'memdel'; x.innerHTML = ICONS.trash; x.title = 'Forget';
     x.setAttribute('aria-label', 'Forget');
-    x.onclick = onDelete; d.appendChild(x);
+    x.onclick = async () => {
+      if (await uiConfirm({ title: 'Forget this memory?', question: text, danger: true,
+                            allowLabel: 'Forget', denyLabel: 'Keep' })) onDelete();
+    }; d.appendChild(x);
   }
   return d;
 }
@@ -334,14 +431,17 @@ function fillMem(el, items, render, onDelete, empty) {
   if (!items || !items.length) { el.innerHTML = `<div class="memempty">${empty}</div>`; return; }
   for (const it of items) el.appendChild(memRow(render(it), onDelete ? () => onDelete(it) : null));
 }
+function memorySource(item) {
+  return ' · ' + fmtTime(item.ts) + (item.source_session ? ' · Chat #' + item.source_session : '');
+}
 function renderMemory(m) {
   $('memtoggle').checked = !!m.on;
-  if (document.activeElement !== $('memprofile')) $('memprofile').value = m.profile || '';
+  if (!profileDirty && document.activeElement !== $('memprofile')) $('memprofile').value = m.profile || '';
   const c = m.counts || {};
   $('memcounts').textContent = `${c.facts || 0} facts · ${c.lessons || 0} lessons · ${c.sessions || 0} sessions`;
-  fillMem($('memfacts'), m.facts, (f) => `[${f.kind}] ${f.text}`,
+  fillMem($('memfacts'), m.facts, (f) => `[${f.kind}] ${f.text}${memorySource(f)}`,
           (f) => send({ type: 'delete_fact', id: f.id }), 'Nothing learned yet.');
-  fillMem($('memlessons'), m.lessons, (l) => `When ${l.mistake} → ${l.correction}`,
+  fillMem($('memlessons'), m.lessons, (l) => `When ${l.mistake} → ${l.correction}${memorySource(l)}`,
           (l) => send({ type: 'delete_lesson', id: l.id }), 'No lessons yet.');
   fillMem($('memskills'), m.skills, (s) => s.name, null, 'No skills.');
 }
@@ -357,16 +457,16 @@ function refreshDirty(key) {
   inputFor(key).classList.toggle('dirty', dirty);
   setBtnFor(key).classList.toggle('dirty', dirty);
 }
-function flashSaved(key) {
-  const b = setBtnFor(key); b.classList.remove('dirty'); b.classList.add('saved');
-  const prev = b.textContent; b.textContent = 'Saved ✓';
-  setTimeout(() => { b.textContent = prev; b.classList.remove('saved'); }, 1200);
-}
 function fillConfig(m) {
+  routeText = ' · ' + (m.stt_effective === 'cloud' ? 'Cloud input' : 'Local input') +
+    ' · ' + (m.tts_backend === 'openrouter' ? 'Cloud output' : m.tts_backend === 'none' ? 'No voice' : 'Local output') +
+    ' · Control ' + (m.actions ? 'on' : 'off');
+  if (m.tts_preference) $('ttsbackend').value = m.tts_preference;
+  updateUI();
   saved.model = m.model || '';
   saved.vmodel = m.vision_model || '';
-  if (document.activeElement !== $('model')) $('model').value = saved.model;
-  if (document.activeElement !== $('vmodel')) $('vmodel').value = saved.vmodel;
+  if (!$('model').classList.contains('dirty') && document.activeElement !== $('model')) $('model').value = saved.model;
+  if (!$('vmodel').classList.contains('dirty') && document.activeElement !== $('vmodel')) $('vmodel').value = saved.vmodel;
   $('effort').value = m.effort || 'low';
   $('shadow').checked = !!m.shadow;
   $('actions').checked = !!m.actions;
@@ -453,8 +553,10 @@ function renderCaps(m) {
 // Core-driven confirms (tool safety gate) and local UI confirms share the same in-app
 // modal — native confirm() broke the app's visual identity at its most sensitive moments
 // and blocked the renderer. Core confirms always win the slot.
-let localConfirmCb = null;
+let priorFocus = null, localConfirmCb = null;
 function openConfirm({ title, question, danger, voiceHint, allowLabel, denyLabel }) {
+  if (document.activeElement && !$('confirm').contains(document.activeElement))
+    priorFocus = document.activeElement;
   $('confirm-q').textContent = question;
   $('confirm-title').textContent = title || (danger ? '⚠ Dangerous action' : 'Confirm action');
   $('confirm-allow').textContent = allowLabel || 'Allow';
@@ -462,17 +564,19 @@ function openConfirm({ title, question, danger, voiceHint, allowLabel, denyLabel
   $('confirm-hint').classList.toggle('hidden', !voiceHint);
   $('confirm').classList.toggle('danger', !!danger);
   $('confirm').classList.remove('hidden');
+  for (const el of document.querySelectorAll('#topbar,#sidebar,#maincol > :not(#confirm):not(#notice)')) el.inert = true;
   $('confirm-deny').focus();                 // safe default focused (design §10.6)
 }
 function onConfirm(m) {                      // core-driven (tool gate)
   if (localConfirmCb) { const cb = localConfirmCb; localConfirmCb = null; cb(false); }
+  $('choose-local').classList.add('hidden');
   confirmId = m.id;
   openConfirm({ question: m.question, danger: m.danger, voiceHint: listening });
   window.overlay.showApp();
 }
 function uiConfirm(opts) {                   // local (in-app) — replaces native confirm()
   return new Promise((resolve) => {
-    if (confirmId != null) { resolve(false); return; }   // never fight a core confirm
+    if (confirmId != null || localConfirmCb) { resolve(false); return; }   // never fight a core confirm
     localConfirmCb = resolve;
     openConfirm(opts);
   });
@@ -482,43 +586,72 @@ $('confirm').addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') { ev.preventDefault(); answerConfirm(false); }
   else if (ev.key === 'Tab') {
     ev.preventDefault();
-    (document.activeElement === $('confirm-deny') ? $('confirm-allow') : $('confirm-deny')).focus();
+    const buttons = [...$('confirm').querySelectorAll('button:not(.hidden)')];
+    buttons[(buttons.indexOf(document.activeElement) + (ev.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
   }
 });
 function answerConfirm(allow) {
   if (confirmId != null) { send({ type: 'confirm_response', id: confirmId, allow }); confirmId = null; }
   if (localConfirmCb) { const cb = localConfirmCb; localConfirmCb = null; cb(allow); }
+  closeConfirm();
+}
+function closeConfirm() {
+  confirmId = null;
+  if (localConfirmCb) { localConfirmCb(false); localConfirmCb = null; }
   $('confirm').classList.add('hidden');
+  for (const el of document.querySelectorAll('[inert]')) el.inert = false;
+  if (priorFocus && priorFocus.isConnected) priorFocus.focus();
+  else $('typebox').focus();
+  priorFocus = null;
 }
 
 // ---- controls ----
 // Typed input — same turn path as voice (core WS "text"; barge-in guarded there).
 // Offline, the text STAYS in the box with a visible notice — never silently swallowed.
-function sendTyped() {
-  const v = $('typebox').value.trim();
-  if (!v) return;
-  if (!send({ type: 'text', text: v })) {
-    showToast('<span class="ht-ico">⚠</span><span>Offline — Jarvis isn’t running, so this wasn’t sent. Your text is kept below.</span>');
-    return;
-  }
-  $('typebox').value = '';
+async function sendTyped() {
+  const raw = $('typebox').value;
+  const text = raw.trim();
+  if (!text || sending || viewing !== null) return;
+  if (agentState === 'active' && !await uiConfirm({ title: 'Task in progress',
+      question: 'Stop the current task and send this message?', allowLabel: 'Stop and send', denyLabel: 'Keep working' })) return;
+  sending = send({ type: 'text', text, sessionId: activeId }, ok => {
+    sending = false;
+    if (ok && $('typebox').value === raw) $('typebox').value = '';
+  });
 }
 $('sendbtn').onclick = sendTyped;
-$('typebox').onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); sendTyped(); } };
+$('typebox').onkeydown = ev => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); sendTyped(); }
+};
+$('latest').onclick = scroll;
+chat().onscroll = () => $('latest').classList.toggle('hidden', nearBottom());
+function changeChat(cmd) {
+  returning = true;
+  if (!send(cmd, () => { returning = false; })) returning = false;
+}
 
 $('listen').onclick = () => send({ type: 'listen_toggle' });   // Start/Stop listening (reflects state)
 $('interrupt').onclick = () => send({ type: 'kill' });          // stop current speech/turn
-$('newchat').onclick = () => send({ type: 'clear_history' });   // "New chat" — starts a fresh session
-$('newchattop').onclick = () => send({ type: 'clear_history' });
+$('newchat').onclick = () => changeChat({ type: 'clear_history' });   // "New chat" — starts a fresh session
+$('newchattop').onclick = () => changeChat({ type: 'clear_history' });
 $('sidetoggle').onclick = () => $('sidebar').classList.toggle('collapsed');
+let wasCompact = window.innerWidth <= 800;
+if (wasCompact) $('sidebar').classList.add('collapsed');
+window.addEventListener('resize', () => {
+  const compact = window.innerWidth <= 800;
+  if (compact && !wasCompact) $('sidebar').classList.add('collapsed');
+  wasCompact = compact;
+});
 
 // Full-page views (Settings / Memory) replace the chat — one open at a time, Esc closes.
 function showPage(id) {
+  if (id && window.innerWidth <= 800) $('sidebar').classList.add('collapsed');
   for (const p of ['settings', 'memory']) $(p).classList.toggle('hidden', p !== id);
   $('gear').classList.toggle('active', id === 'settings');
   $('membtn').classList.toggle('active', id === 'memory');
   if (id === 'memory') send({ type: 'get_memory' });
-  if (!id) focusTypebox();          // back to chat → hands land in the composer
+  if (!id) $('typebox').focus();
+  else $(id + 'close').focus();          // back to chat → hands land in the composer
 }
 // Focus the composer whenever the panel surfaces with nothing else demanding focus —
 // opening the panel almost always means "type something" (invisible-detail default).
@@ -533,16 +666,15 @@ $('gear').onclick = () => showPage($('settings').classList.contains('hidden') ? 
 $('settingsclose').onclick = () => showPage(null);
 $('memoryclose').onclick = () => showPage(null);
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && $('confirm').classList.contains('hidden')) showPage(null);
+  if (!ev.defaultPrevented && ev.key === 'Escape' && $('confirm').classList.contains('hidden')) showPage(null);
 });
 
 // Empty-state suggestion chips — one click sends the example ask (same path as typing it).
-document.querySelectorAll('.chip').forEach((c) => { c.onclick = () => send({ type: 'text', text: c.dataset.ask }); });
+document.querySelectorAll('.chip').forEach((c) => { c.onclick = () => { if (!$('typebox').value.trim()) { $('typebox').value = c.dataset.ask; sendTyped(); } else $('typebox').focus(); }; });
 $('bg').onclick = () => window.overlay.hideOverlay();                       // run in background
-$('off').onclick = () => { send({ type: 'shutdown' }); window.overlay.turnOff(); };  // turn off agent
-window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));            // tray "Turn off" → stop core
+$('off').onclick = () => window.overlay.turnOff();
 $('orbdesign').onchange = () => send({ type: 'set_orb', value: $('orbdesign').value });   // switch orb style
-$('orbcolor').oninput = () => send({ type: 'set_orb_color', value: hexToHue($('orbcolor').value) });
+$('orbcolor').onchange = () => send({ type: 'set_orb_color', value: hexToHue($('orbcolor').value) });
 $('orbcolorreset').onclick = () => send({ type: 'set_orb_color', value: 'auto' });   // back to state-reactive default
 let orbShown = true;
 $('orbtoggle').onclick = () => { orbShown = !orbShown; window.overlay.setOrbVisible(orbShown); syncOrbBtn(); };
@@ -550,38 +682,63 @@ function syncOrbBtn() { $('orbtoggle').textContent = orbShown ? 'Hide orb' : 'Sh
 window.overlay.onOrbVisible((v) => { orbShown = v; syncOrbBtn(); });        // stay in sync with tray/background
 $('membtn').onclick = () => showPage($('memory').classList.contains('hidden') ? 'memory' : null);
 $('memtoggle').onchange = () => send({ type: 'set_memory', on: $('memtoggle').checked });
+let profileDirty = false;
+$('memprofile').oninput = () => { profileDirty = true; };
 $('memprofilesave').onclick = () => {
-  send({ type: 'set_profile', value: $('memprofile').value.trim() });
-  const btn = $('memprofilesave'); const prev = btn.textContent;
-  btn.textContent = 'Saved ✓';
-  setTimeout(() => { btn.textContent = prev; }, 1200);
+  const raw = $('memprofile').value;
+  send({ type: 'set_profile', value: raw.trim() }, ok => {
+    if (ok) {
+      if ($('memprofile').value === raw) profileDirty = false;
+      notice('Profile saved.');
+    }
+  });
 };
+$('ttsbackend').onchange = () => send({ type: 'set_tts_backend', value: $('ttsbackend').value });
+
 // Settings section navigation (scrolls smoothly and tracks active rail item)
-document.querySelectorAll('.snav').forEach((btn) => {
+const settingsScroll = document.querySelector('#settings .page-scroll');
+const settingsNav = [...document.querySelectorAll('.snav')];
+function syncSettingsNav() {
+  if (!settingsScroll || !settingsNav.length) return;
+  let active = settingsNav[0].dataset.sec;
+  if (settingsScroll.scrollTop + settingsScroll.clientHeight >= settingsScroll.scrollHeight - 8) {
+    active = settingsNav[settingsNav.length - 1].dataset.sec;
+  } else {
+    const top = settingsScroll.getBoundingClientRect().top + 96;
+    for (const btn of settingsNav) {
+      const sec = document.getElementById(btn.dataset.sec);
+      if (sec && sec.getBoundingClientRect().top <= top) active = btn.dataset.sec;
+    }
+  }
+  for (const btn of settingsNav) btn.classList.toggle('active', btn.dataset.sec === active);
+}
+if (settingsScroll) settingsScroll.addEventListener('scroll', syncSettingsNav, { passive: true });
+settingsNav.forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll('.snav').forEach((b) => b.classList.remove('active'));
+    settingsNav.forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     const sec = document.getElementById(btn.dataset.sec);
-    if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (sec) sec.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
   };
 });
 // Search: filter titles locally right away, then ask the core for content matches (FTS5,
 // debounced 250ms) and widen the list when they arrive.
-let contentHits = new Set(), searchTimer = null;
+let contentHits = new Set(), matches = {}, searchTimer = null;
 function syncSearchClear() { $('searchclear').classList.toggle('hidden', !$('search').value.trim()); }
 $('searchclear').onclick = () => {
   $('search').value = ''; contentHits = new Set(); syncSearchClear(); renderSessions(); $('search').focus();
 };
 $('search').oninput = () => {
   syncSearchClear();
+  contentHits.clear(); matches = {};
   renderSessions();
   clearTimeout(searchTimer);
   const q = $('search').value.trim();
   if (!q) { contentHits = new Set(); renderSessions(); return; }
   searchTimer = setTimeout(() => send({ type: 'search_sessions', q }), 250);
 };
-$('resume').onclick = () => { if (viewing !== null) send({ type: 'resume_session', id: viewing }); };
-$('closeview').onclick = () => send({ type: 'get_history' });
+$('resume').onclick = () => { if (viewing !== null) changeChat({ type: 'resume_session', id: viewing }); };
+$('closeview').onclick = () => changeChat({ type: 'get_history' });
 $('confirm-allow').onclick = () => answerConfirm(true);
 $('confirm-deny').onclick = () => answerConfirm(false);
 $('effort').onchange = () => send({ type: 'set_effort', value: $('effort').value });
@@ -614,11 +771,13 @@ document.querySelectorAll('[data-set]').forEach((b) => {
   b.onclick = () => {
     const key = b.dataset.set;
     const val = inputFor(key).value.trim();
-    send({ type: key === 'model' ? 'set_model' : 'set_vision_model', value: val });
-    saved[key] = val; refreshDirty(key); flashSaved(key);
+    if (key === 'model' && !val) return notice('Enter a model name.');
+    send({ type: key === 'model' ? 'set_model' : 'set_vision_model', value: val }, ok => {
+      if (ok) { refreshDirty(key); notice('Applied until restart.'); }
+    });
   };
 });
 
-connect();
+window.overlay.subscribe(handle);
 updateUI();
 focusTypebox();

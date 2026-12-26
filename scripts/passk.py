@@ -1,7 +1,7 @@
 """pass^k reliability harness (roadmap Tier 4; metric from tau-bench, arXiv:2406.12045).
 
 Consistency, not peak capability, is what makes an agent trustworthy: a 90%-per-run
-agent is only a 57% agent over 8 runs. This drives the RUNNING core (ws://127.0.0.1:8765)
+agent is only a 57% agent over 8 runs. This drives an isolated text-only core with a live provider
 N times per task and reports pass@1 and pass^k per task and overall.
 
 A run PASSES if the agent returns a non-empty answer with no error/timeout markers and
@@ -29,7 +29,8 @@ try:
 except Exception:
     pass
 
-WS = "ws://127.0.0.1:8765"
+WS = None
+endpoint = None
 
 DEFAULT_TASKS = [
     {"prompt": "In one sentence, who are you?", "expect": []},
@@ -46,6 +47,8 @@ async def one_run(prompt: str, timeout: float) -> tuple[bool, str, str]:
     import websockets
     try:
         async with websockets.connect(WS, max_size=None, open_timeout=8) as ws:
+            from core.gateway import login
+            await login(ws, endpoint)
             await ws.send(json.dumps({"type": "clear_history"}))   # fresh context per trial
             await asyncio.sleep(0.1)
             await ws.send(json.dumps({"type": "text", "text": prompt}))
@@ -134,4 +137,11 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    async def isolated():
+        global endpoint, WS
+        from scratch_core import scratch_core
+        async with scratch_core(live=True) as path:
+            endpoint = json.loads(path.read_text())
+            WS = f"ws://127.0.0.1:{endpoint['port']}"
+            return await main()
+    raise SystemExit(asyncio.run(isolated()))

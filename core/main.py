@@ -15,12 +15,13 @@ import re
 
 import websockets
 
-from core import config, trace
+from core import config, preferences, trace
+from core.gateway import Gateway
 from core.audio import mic, stt, tts
 from core.memory.store import Store
 from core.state import State, StateMachine
 
-PREVIEW_SECONDS = 0.8
+PREVIEW_SECONDS = 3
 MAX_HISTORY = 60
 _SENTENCE_END = re.compile(r"[^.!?\n]*[.!?\n]")
 _HAS_LETTERS = re.compile(r"[A-Za-z]")
@@ -45,6 +46,13 @@ class App:
     def __init__(self):
         self.loop: asyncio.AbstractEventLoop | None = None
         self.clients: set = set()
+        self.gateway = Gateway()
+        self.ready = False
+        self.mic_lost = False
+        self.decision = None
+        self.partial_answer = ""
+        self.turn_id = None
+        self.action_seq = 0
         self.sm = StateMachine(on_change=self._on_state_change)
 
         self.memory = Store()
@@ -61,7 +69,7 @@ class App:
         self.orb_color = _ui.get("orb_color", "auto")                   # "auto" (state-reactive) or a hue 0-360
         self.memory_on = bool(_ui.get("memory", config.MEMORY_ENABLED))  # recall + auto-learn toggle
         self.hermes_mode = bool(_ui.get("hermes", config.HERMES_MODE))   # route turns to Hermes (ACP) vs local Brain
-        # Destructive-action permissions: "allow" (default; no confirm prompts) / "ask" (design §9).
+        # Preserve explicitly selected policies. New profiles ask first.
         self.permission_mode = _ui.get("permissions", config.PERMISSION_MODE)
         if _ui.get("tts_voice"): config.TTS_VOICE = _ui["tts_voice"]      # persisted voice / speed / effect
         if tts.current_engine() == "openrouter" and tts.is_kokoro_voice(config.TTS_VOICE):
@@ -95,11 +103,15 @@ class App:
             r"^\W*(?:" + "|".join(sorted((re.escape(p) for p in config.WAKE_PHRASES),
                                          key=len, reverse=True)) + r")\b[\s,.!:;-]*", re.I)
         self._awaiting_voice_confirm = False  # a confirm prompt is open → route the next utterance to it
+        self._audio_epoch = 0
         self._pending_audio = None         # semantic endpointing: held audio that trailed off mid-thought
         self._pending_text = ""            # its transcript (finalized if no continuation arrives)
         self._pending_timer = None         # loop timer that finalizes a held utterance
-        self.enable_actions = True         # Phase 2 tools on/off
-        self.shadow_mode = True            # preview actions before executing (design §9)
+        self.enable_actions = _ui.get("actions", False) is True
+        self.cloud_consent = _ui.get("cloud_consent")
+        config.TTS_BACKEND = _ui.get("tts_backend", config.TTS_BACKEND)
+        self.shadow_mode = _ui.get("shadow", True) is not False
+        self.saved_preferences = preferences.snapshot(self)
         # deepseek-v4-flash has no image input (confirmed via the P0.1 smoke test),
         # so screenshots are NOT sent to the model — perception uses the UIA tree +
         # OCR text (design §5). Set PROJECTXY_VISION=1 only with a vision-capable model.
@@ -112,6 +124,7 @@ class App:
         self._cancel_action: asyncio.Event | None = None
         self._sentence_buf = ""
         self._speaking = False
+        self._ptt_active = False
         self._turn_task: asyncio.Task | None = None
         # continuous ("open mic") listening
         self.open_mic = False
@@ -150,7 +163,11 @@ class App:
         # Bind the WS server FIRST — the capability probes (below, in _warm_all) import
         # heavy modules (Kokoro/torch, Whisper) and must NOT gate the port bind.
         try:
-            async with websockets.serve(self._serve_client, config.WS_HOST, config.WS_PORT):
+            if config.WS_HOST not in ("127.0.0.1", "localhost"):
+                raise ValueError("ProjectXY currently requires a loopback address")
+            async with websockets.serve(self._serve_client, "127.0.0.1", config.WS_PORT,
+                                        origins=[None], max_size=131072) as server:
+                self.gateway.publish(server)
                 print(f"[core] listening on ws://{config.WS_HOST}:{config.WS_PORT}")
                 await asyncio.Future()  # run forever
         except OSError as e:
@@ -162,12 +179,23 @@ class App:
             return
 
     async def _serve_client(self, ws, *_):
+        try:
+            if not await self.gateway.authenticate(ws):
+                return
+        except websockets.ConnectionClosed:
+            return
         self.clients.add(ws)
         config.dlog(f"[ws] client connected (total={len(self.clients)})")
         await self._send(ws, {"type": "state", "state": self.sm.state.value})
-        await self._send(ws, self._caps_msg())
-        await self._send(ws, self._config_msg())
+        await self._send(ws, await asyncio.to_thread(self._caps_msg))
+        await self._send(ws, await asyncio.to_thread(self._config_msg))
         await self._send(ws, self._history_msg())
+        await self._send(ws, {"type": "recording", "on": self.open_mic and not self.mic_lost})
+        await self._send(ws, {"type": "speaking", "on": self._speaking})
+        if self.ready:
+            await self._send(ws, {"type": "ready"})
+        if self.decision:
+            await self._send(ws, self.decision)
         await self._send(ws, self._sessions_msg())
         await self._send(ws, {"type": "orb", "value": self.orb_design})
         await self._send(ws, {"type": "orb_color", "value": self.orb_color})
@@ -175,11 +203,15 @@ class App:
         try:
             async for raw in ws:
                 try:
-                    await self._handle_msg(json.loads(raw))
+                    await self.gateway.dispatch(self, ws, json.loads(raw))
                 except Exception as e:
-                    print(f"[core] bad message: {e}")
+                    print(f"[core] bad message: {type(e).__name__}")
+        except websockets.ConnectionClosed:
+            pass
         finally:
             self.clients.discard(ws)
+            if not self.clients:
+                self._deny_pending()
             config.dlog(f"[ws] client disconnected (total={len(self.clients)})")
 
     # --- messaging out --------------------------------------------------
@@ -208,8 +240,17 @@ class App:
         task.add_done_callback(self._bg_tasks.discard)
         return task
 
-    async def emit_action(self, tool, status, desc):
-        await self.emit({"type": "action", "tool": tool, "status": status, "desc": desc})
+    def next_action_id(self) -> str | None:
+        if not self.turn_id:
+            return None
+        self.action_seq += 1
+        return f"{self.turn_id}-{self.action_seq}"
+
+    async def emit_action(self, tool, status, desc, action_id=None):
+        if action_id is None and tool != "-" and self.turn_id:
+            action_id = f"{self.turn_id}-{self.action_seq}"
+        await self.emit({"type": "action", "tool": tool, "status": status, "desc": desc,
+                         "turnId": self.turn_id, "actionId": action_id})
 
     def _load_stt_terms(self) -> None:
         try:
@@ -226,19 +267,8 @@ class App:
         except Exception:
             return {}
 
-    def _save_ui(self) -> None:
-        try:
-            config.save_json(
-                config.DATA_DIR / "ui_prefs.json",
-                {"orb": self.orb_design, "orb_color": self.orb_color, "memory": self.memory_on,
-                 "hermes": self.hermes_mode, "tts_voice": config.TTS_VOICE,
-                 "tts_speed": config.TTS_SPEED, "tts_effect": config.TTS_EFFECT,
-                 "ocr_device": config.OCR_DEVICE, "stt_backend": config.STT_BACKEND,
-                 "stt_device": config.STT_DEVICE,
-                 "barge_in": config.BARGE_IN, "attention": self.attention_mode,
-                 "permissions": self.permission_mode})
-        except Exception:
-            pass
+    def _save_ui(self):
+        preferences.save(self)
 
     def _active_brain(self):
         """Which brain handles a turn: Hermes (ACP) when hermes_mode is on, else local."""
@@ -291,7 +321,7 @@ class App:
                 "effort": config.REASONING_EFFORT, "vision_model": config.VISION_MODEL,
                 "shadow": self.shadow_mode, "actions": self.enable_actions,
                 "hermes": self.hermes_mode,
-                "tts_backend": tts_eng, "tts_model": config.TTS_MODEL,
+                "tts_preference": config.TTS_BACKEND, "tts_backend": tts_eng, "tts_model": config.TTS_MODEL,
                 "voice": config.TTS_VOICE, "speed": config.TTS_SPEED, "effect": config.TTS_EFFECT,
                 "voices": config.voice_catalog(tts_eng), "effects": effects.CATALOG,
                 "ocr_device": config.OCR_DEVICE,          # user preference (auto/gpu/cpu)
@@ -316,7 +346,8 @@ class App:
             pass
 
     def _history_msg(self) -> dict:
-        return {"type": "history", "turns": self.memory.recent_turns(self.session_id, 40)}
+        return {"type": "history", "sessionId": self.session_id, "partial": self.partial_answer,
+                "turns": self.memory.recent_turns(self.session_id, 40)}
 
     def _sessions_msg(self) -> dict:
         return {"type": "sessions", "list": self.memory.list_sessions(),
@@ -398,15 +429,44 @@ class App:
             self._spawn(self.emit({"type": "state", "state": state.value}))
 
     # --- messaging in ---------------------------------------------------
-    async def _handle_msg(self, m: dict):
+    def _deny_pending(self):
+        for cid in list(self._pending_confirms):
+            self._resolve_confirm(cid, False)
+        if self._cancel_action:
+            self._cancel_action.set()
+            self._preview_visible.set()
+
+    async def _handle_msg(self, m: dict, ws=None):
         t = m.get("type")
+        preferences.validate(m)
+        async def reply(message):
+            if ws is None:
+                await self.emit(message)
+            else:
+                await self._send(ws, message)
+        if t in {"set_actions", "set_barge", "set_memory", "set_shadow", "set_hermes"} and type(m.get("on")) is not bool:
+            raise ValueError("Expected an on/off value")
+        if t in {"set_hermes", "resume_session", "clear_history", "set_stt_device", "set_shadow", "set_permissions",
+                 "set_tts_backend", "set_model", "set_vision_model"} and self._turn_busy():
+            raise ValueError("Stop the current task first.")
+        if t in {"delete_session", "resume_session", "get_session"} and (
+                type(m.get("id")) is not int or not self.memory.has_session(m["id"])):
+            raise ValueError("This conversation is no longer available.")
+        if t == "delete_session" and self._turn_busy() and int(m["id"]) == self.session_id:
+            raise ValueError("Stop the current task before deleting this chat.")
         config.dlog(f"[ws] recv {t}")
         if t == "ptt":
             await self.on_ptt(bool(m.get("down")))
         elif t == "listen_toggle":
             await self.on_listen_toggle()
         elif t == "text":                      # typed input (useful w/o mic)
-            await self.on_text(m.get("text", ""))
+            if not isinstance(m.get("text"), str) or not m["text"].strip():
+                raise ValueError("Enter a message.")
+            if m.get("sessionId", self.session_id) != self.session_id:
+                raise ValueError("The live chat changed. Review it before sending.")
+            if self._active_brain() is None:
+                raise ValueError("Brain offline. Check model settings.")
+            await self.on_text(m["text"])
         elif t == "pause":
             await self.on_pause()
         elif t == "resume":
@@ -416,14 +476,28 @@ class App:
         elif t == "shutdown":
             await self._shutdown()
         elif t == "confirm_response":
-            self._resolve_confirm(m.get("id"), bool(m.get("allow")))
+            self._resolve_confirm(m.get("id"), m.get("allow") is True)
         elif t == "cancel_action":
-            if self._cancel_action:
+            if self._cancel_action and self.decision and m.get("id") == self.decision["id"]:
                 self._cancel_action.set()
+                self._preview_visible.set()
+        elif t == "preview_visible":
+            if self.decision and m.get("id") == self.decision["id"] and self._cancel_action:
+                self._preview_visible.set()
         elif t == "set_shadow":
-            self.shadow_mode = bool(m.get("on")); await self.emit_config()
+            self.shadow_mode = m["on"]
+            self._save_ui()
+            if self.hermes:
+                self.hermes.stop()
+            await self.emit_config()
         elif t == "set_actions":
-            self.enable_actions = bool(m.get("on")); await self.emit_config()
+            self.enable_actions = m["on"]
+            self._save_ui()
+            if not self.enable_actions:
+                self._deny_pending()
+                if self.hermes:
+                    self.hermes.stop()
+            await self.emit_config()
         elif t == "set_hermes":                 # toggle Hermes (ACP) brain vs local loop
             self.hermes_mode = bool(m.get("on"))
             self._save_ui()
@@ -461,9 +535,32 @@ class App:
             self._save_ui()
             self._spawn(self._rebuild_ocr_bg())  # rebuild the engine off-loop (RapidOCR init ~1-2s)
             await self.emit_config()
-        elif t == "set_stt_device":              # cloud (OpenRouter) | auto | gpu | cpu
-            stt.set_device(m.get("value", "cloud"))
+        elif t == "consent_cloud":
+            if m.get("model") != config.STT_MODEL or not stt.is_cloud():
+                raise ValueError("Speech route changed. Try Listen again.")
+            self.cloud_consent = config.STT_MODEL
             self._save_ui()
+            await self.on_listen_toggle()
+        elif t == "set_tts_backend":
+            if m.get("value") not in ("openrouter", "kokoro", "sapi", "auto"):
+                raise ValueError("Unknown speech output.")
+            config.TTS_BACKEND = m["value"]
+            self._save_ui()
+            self.stop_speaking()
+            tts.set_backend(m["value"])
+            await self.emit_config()
+        elif t == "set_stt_device":              # cloud (OpenRouter) | auto | gpu | cpu
+            if m.get("value") not in ("auto", "cloud", "cpu", "gpu"):
+                raise ValueError("Unknown speech input.")
+            if m["value"] == "cloud":
+                config.STT_BACKEND = "openrouter"
+            else:
+                config.STT_BACKEND = "local"
+                config.STT_DEVICE = m["value"]
+            self._save_ui()
+            if self.open_mic:
+                await self._stop_listening()
+            stt.set_device(m["value"])
             if stt.is_cloud():
                 await self.emit_config()
             else:
@@ -480,19 +577,25 @@ class App:
             self._save_ui(); await self.emit_config()
         elif t == "set_permissions":             # allow (no confirm prompts) | ask (confirm destructive)
             v = (m.get("value") or "").lower()
-            self.permission_mode = v if v in ("allow", "ask") else "allow"
+            self.permission_mode = v if v in ("allow", "ask") else "ask"
+            self._save_ui()
+            if self.hermes:
+                self.hermes.stop()
             trace.event("permission_mode", mode=self.permission_mode)
-            self._save_ui(); await self.emit_config()
+            await self.emit_config()
         elif t == "get_history":
-            await self.emit(self._history_msg())
+            await reply(self._history_msg())
         elif t == "get_config":
-            await self.emit(self._config_msg())
+            await reply(self._config_msg())
         elif t == "clear_history":          # "New chat" — detach; next turn opens a fresh session
             if self.memory_on and self.session_id is not None:
                 self._spawn(self._summarize_bg(self.session_id))   # summarize the chat being left
+            if self.hermes:
+                self.hermes.stop()
+            self._discard_audio()
             self.history = []
             self.session_id = None
-            await self.emit({"type": "history", "turns": []})
+            await self.emit({"type": "history", "sessionId": None, "turns": []})
             await self.emit_sessions()
         elif t == "set_orb":
             self.orb_design = m.get("value", "plasma")
@@ -508,7 +611,7 @@ class App:
             self._save_ui()
             await self.emit({"type": "memory_state", "on": self.memory_on})
         elif t == "get_memory":                 # Memory panel snapshot
-            await self.emit(self._memory_msg())
+            await reply(self._memory_msg())
         elif t == "set_profile":                # user-edited profile (design §12: editable memory)
             self.memory.kv_set("profile", str(m.get("value", ""))[:600])
             await self.emit(self._memory_msg())
@@ -521,20 +624,22 @@ class App:
                 self.memory.delete_lesson(int(m["id"]))
                 await self.emit(self._memory_msg())
         elif t == "list_sessions":
-            await self.emit_sessions()
+            await reply(self._sessions_msg())
         elif t == "search_sessions":        # sidebar content search (FTS5 over all turns)
             q = str(m.get("q", "")).strip()
-            ids, seen = [], set()
+            ids, seen, matches = [], set(), {}
             if q:
                 for r in self.memory.search_turns(q, limit=40):
                     sid = r.get("session_id")
                     if sid is not None and sid not in seen:
                         seen.add(sid); ids.append(sid)
-            await self.emit({"type": "search_results", "q": q, "ids": ids})
+                        index = max(0, r["text"].lower().find(q.lower()) - 24)
+                        matches[sid] = {"turn": r["id"], "snippet": r["text"][index:index + 100]}
+            await reply({"type": "search_results", "q": q, "ids": ids, "matches": matches})
         elif t == "get_session":            # view a past session (read-only)
             sid = m.get("id")
             if sid is not None:
-                await self.emit({"type": "session_detail", "id": int(sid),
+                await reply({"type": "session_detail", "id": int(sid),
                                  "turns": self.memory.session_turns(int(sid))})
         elif t == "resume_session":         # make a past session the live conversation
             sid = m.get("id")
@@ -545,10 +650,15 @@ class App:
             if sid is not None:
                 self.memory.delete_session(int(sid))
                 if self.session_id == int(sid):
+                    self._discard_audio()
+                    if self.hermes:
+                        self.hermes.stop()
                     self.session_id = None
                     self.history = []
-                    await self.emit({"type": "history", "turns": []})
+                    await self.emit({"type": "history", "sessionId": None, "turns": []})
                 await self.emit_sessions()
+        else:
+            raise ValueError("Unsupported command.")
 
     # --- attention (open mic addressing) --------------------------------
     def _bump_attention(self) -> None:
@@ -584,10 +694,18 @@ class App:
         return out or text
 
     # --- lifecycle handlers --------------------------------------------
+    async def _needs_consent(self):
+        if stt.is_cloud() and self.cloud_consent != config.STT_MODEL:
+            await self.emit({"type": "cloud_consent", "model": config.STT_MODEL})
+            return True
+        return False
+
     async def on_ptt(self, down: bool):
         if self.sm.state in (State.PAUSED, State.OFF):
             return
         if down:
+            if await self._needs_consent():
+                return
             self._bump_attention()           # pressing the hotkey IS addressing the assistant
             if self._speaking:               # barge-in: stop talking
                 self.stop_speaking()
@@ -598,27 +716,33 @@ class App:
                                  "text": "Microphone support isn't installed (pip install sounddevice)."})
                 return
             self.recorder.start()
+            self._ptt_active = True
             await self.emit({"type": "recording", "on": True})
         else:
+            if not self._ptt_active:
+                return
+            self._ptt_active = False
             await self.emit({"type": "recording", "on": False})
             samples = self.recorder.stop()
-            self._turn_task = asyncio.create_task(self._turn_from_audio(samples))
+            if samples is not None and len(samples) > 0:
+                self._turn_task = asyncio.create_task(self._turn_from_audio(samples))
 
     async def on_text(self, text: str):
         """Typed input. Uses the same barge-in/overlap guard as the audio path so a
         second message (or typing mid-turn) can't run two turns over shared state."""
         if not text.strip():
             return
-        if self._speaking:
-            self.stop_speaking()
+        self._discard_audio()
+        self.stop_speaking()
         if self._turn_task and not self._turn_task.done():
             if self.hermes_mode and self.hermes is not None:
                 self.hermes.cancel()          # barge-in: stop Hermes's IN-FLIGHT turn only
             self._turn_task.cancel()          # abandon the in-flight turn
+            await asyncio.gather(self._turn_task, return_exceptions=True)
         self._turn_task = self._spawn(self._start_turn(text, source="text"))
 
     async def on_pause(self):
-        self.stop_speaking()
+        await self.on_kill()
         await self._stop_listening()
         self.sm.to(State.PAUSED)
 
@@ -630,6 +754,9 @@ class App:
         from its text turns (tool calls aren't persisted — a clean chat context)."""
         if self.memory_on and self.session_id is not None and self.session_id != sid:
             self._spawn(self._summarize_bg(self.session_id))   # summarize the one being left
+        if self.hermes:
+            self.hermes.stop()
+        self._discard_audio()
         turns = self.memory.session_turns(sid)
         self.session_id = sid
         self.history = [{"role": t["role"], "content": t["text"]} for t in turns]
@@ -640,11 +767,13 @@ class App:
 
     async def on_listen_toggle(self):
         """Toggle continuous ('open mic') listening — no holding required."""
-        config.dlog(f"[listen] toggle (open_mic={self.open_mic} state={self.sm.state.value} mic={mic.available()})")
+        config.dlog(f"[listen] toggle (open_mic={self.open_mic} state={self.sm.state.value} )")
         if self.sm.state == State.OFF:
             return
         if self.open_mic:
             await self._stop_listening()
+            return
+        if await self._needs_consent():
             return
         if not mic.available():
             config.dlog("[listen] mic unavailable")
@@ -677,12 +806,22 @@ class App:
             await self.emit({"type": "recording", "on": False})
             return
         self.open_mic = True
+        self.mic_lost = False
         self._bump_attention()               # the user just opened the mic — they're talking to us
         tts.chime("listen")
         config.dlog("[listen] open-mic started")
         await self.emit({"type": "recording", "on": True})
 
+    def _discard_audio(self):
+        self._audio_epoch += 1
+        self._barge_pending = False
+        self._ptt_active = False
+        self._pending_audio = None
+        self._pending_text = ""
+        self._cancel_pending_timer()
+
     async def _stop_listening(self):
+        self._discard_audio()
         was_on = self.open_mic
         self.open_mic = False
         if self.listener:
@@ -699,9 +838,9 @@ class App:
 
     def _on_mic_level(self, lvl: float):
         """Listener-thread callback: coarse mic level → orb (voice-reactive intensity)."""
-        if self.loop and self.loop.is_running():
+        if self.clients and self.loop and self.loop.is_running():
             self.loop.call_soon_threadsafe(
-                lambda: self._spawn(self.emit({"type": "level", "value": lvl})))
+                lambda v=lvl: self._spawn(self.emit({"type": "level", "value": v})))
 
     def _on_wake(self):
         """Listener-thread callback: acoustic 'hey jarvis' detected (openWakeWord tap)."""
@@ -720,6 +859,9 @@ class App:
         tts.chime("listen")           # audible "I'm listening" after the interruption
 
     async def _mic_status_bg(self, status: str):
+        if not self.open_mic:
+            return
+        self.mic_lost = status == "lost"
         trace.event(f"mic_{status}")
         if status == "lost":
             await self.emit({"type": "transcript", "role": "system",
@@ -742,8 +884,10 @@ class App:
                     f"confirm={self._awaiting_voice_confirm})")
         if busy and self._awaiting_voice_confirm:
             # a confirm prompt is open — this utterance is (probably) the spoken yes/no
-            self.loop.call_soon_threadsafe(
-                lambda: self._spawn(self._confirm_from_audio(samples)))
+            cid = next(iter(self._pending_confirms), None)
+            if cid is not None:
+                self.loop.call_soon_threadsafe(
+                    lambda s=samples, c=cid: self._spawn(self._confirm_from_audio(s, c)))
             return
         if busy and not self._barge_pending:
             # A turn is running and the user spoke (not a barge). With VOICE_STOP, check whether
@@ -753,17 +897,20 @@ class App:
                 self.loop.call_soon_threadsafe(
                     lambda: self._spawn(self._maybe_stop_from_audio(samples)))
             return
-        self.loop.call_soon_threadsafe(self._launch_turn, samples)
+        self.loop.call_soon_threadsafe(self._launch_turn, samples, self._audio_epoch)
 
     async def _maybe_stop_from_audio(self, samples):
         """A turn is running and the user spoke while it worked (mic stays open during silent
         execution when VOICE_STOP is on). Transcribe; if it's a stop word, kill the turn — this
         is the 'say stop' the progress narrator promises. Anything else is ignored so a mid-turn
         remark never spawns an overlapping turn."""
+        turn, epoch = self._turn_task, self._audio_epoch
         if not self._turn_busy():
             return
         try:
             text = await asyncio.wait_for(asyncio.to_thread(stt.transcribe, samples), timeout=15)
+            if turn is not self._turn_task or epoch != self._audio_epoch:
+                return
         except Exception:
             return
         norm = re.sub(r"[^a-z' ]", " ", (text or "").lower())
@@ -778,7 +925,9 @@ class App:
         else:
             config.dlog(f"[turn] mid-turn speech ignored (not a stop word): {norm!r}")
 
-    def _launch_turn(self, samples):
+    def _launch_turn(self, samples, epoch):
+        if epoch != self._audio_epoch or not self.open_mic:
+            return
         if self._turn_busy() and not self._barge_pending:
             return
         self._barge_pending = False
@@ -812,6 +961,7 @@ class App:
     async def _shutdown(self):
         """Turn the agent fully off (requested from the overlay's 'Turn off')."""
         config.dlog("[core] shutdown requested")
+        await self.on_kill()
         trace.event("shutdown")
         # Tell the supervisor this stop is INTENTIONAL — otherwise it would resurrect
         # the core it's watching. Any intentional launch (run.ps1 / restart script)
@@ -857,7 +1007,9 @@ class App:
         os._exit(0)          # daemon threads (tts/mic) die with the process — clean full stop
 
     async def on_kill(self):
-        was_active = self._speaking or self._turn_busy()
+        was_active = self._speaking or self._turn_busy() or self._pending_audio is not None
+        self._discard_audio()
+        self._deny_pending()
         if self.kill_event:
             self.kill_event.set()
         self.stop_speaking()
@@ -865,12 +1017,15 @@ class App:
             self.hermes.cancel()                 # tell Hermes to stop only if a turn was running
         if self._turn_task and not self._turn_task.done():
             self._turn_task.cancel()
+            await asyncio.gather(self._turn_task, return_exceptions=True)
         if was_active:                       # only note a stop when something was running
             await self.emit_action("-", "stopped", "Stopped")
-        self.sm.to(State.LISTENING)
+        if self.sm.state not in (State.PAUSED, State.OFF):
+            self.sm.to(State.LISTENING)
 
     # --- turns ----------------------------------------------------------
     async def _turn_from_audio(self, samples):
+        epoch = self._audio_epoch
         import time as _t
         # Semantic endpointing: fold in any held (trailed-off) utterance and transcribe the
         # MERGED audio as one coherent request, so a mid-thought pause doesn't split the sentence.
@@ -893,6 +1048,8 @@ class App:
                     asyncio.to_thread(stt.transcribe, samples), timeout=20)
             except asyncio.TimeoutError:
                 config.dlog("turn: transcribe TIMEOUT (>20s)")
+        if epoch != self._audio_epoch:
+            return
         secs = round(_t.time() - _t0, 2)
         config.dlog(f"turn: transcript={text!r} ({secs}s)")
         trace.event("stt", secs=secs, samples=n, transcript=text)
@@ -908,7 +1065,7 @@ class App:
             if verdict == "ignored":
                 config.dlog(f"[attn] unaddressed, ignored: {text!r}")
                 trace.event("unaddressed", text=text)
-                await self.emit({"type": "heard", "text": text, "addressed": False})
+                await self.emit({"type": "heard", "addressed": False})
                 return
             if verdict == "wake_only":            # just "Jarvis" → acknowledge, open the window
                 self._bump_attention()
@@ -921,7 +1078,7 @@ class App:
             self._bump_attention()
         # If the speaker trailed off on a continuation word ("… open the") they're likely
         # mid-thought — hold briefly and merge what comes next instead of firing a half request.
-        if (config.VAD_CONTINUE_MS > 0 and stt.looks_incomplete(text)
+        if (self.open_mic and config.VAD_CONTINUE_MS > 0 and stt.looks_incomplete(text)
                 and n < config.SAMPLE_RATE * 15):
             self._pending_audio = samples
             self._pending_text = text
@@ -946,7 +1103,7 @@ class App:
     def _finalize_pending(self):
         """No continuation arrived within the window → treat the held utterance as complete."""
         self._pending_timer = None
-        if self._pending_audio is None:
+        if self._pending_audio is None or not self.open_mic:
             return
         text = self._pending_text
         self._pending_audio = None
@@ -958,10 +1115,13 @@ class App:
     async def _start_turn(self, text: str, source: str = "text"):
         if not text.strip():
             return
-        trace.new_turn(source, text)
+        turn_id = self.turn_id = trace.new_turn(source, text)
+        self.action_seq = 0
+        self.partial_answer = ""
         # Voice pause (FR-5) — local intent, no LLM, no session created for it.
         norm = re.sub(r"[^a-z ]", "", text.lower()).strip()
         if norm in _PAUSE_PHRASES:
+            self.turn_id = None
             await self.emit({"type": "transcript", "role": "user", "text": text})
             await self._stop_listening()
             self.sm.to(State.PAUSED)
@@ -971,6 +1131,7 @@ class App:
             return
         brain = self._active_brain()
         if brain is None:
+            self.turn_id = None
             await self.emit({"type": "transcript", "role": "assistant",
                              "text": "Brain offline — set OPENROUTER_API_KEY (local) or enable Hermes mode."})
             return
@@ -981,7 +1142,10 @@ class App:
         if self.session_id is None:          # first turn of a fresh chat → open a session
             self.session_id = self.memory.start_session(title=text)
             await self.emit_sessions()
-        await self.emit({"type": "transcript", "role": "user", "text": text})
+        sid = self.session_id
+        hermes_mode = self.hermes_mode
+        memory_on = self.memory_on
+        await self.emit({"type": "transcript", "role": "user", "text": text, "turnId": turn_id})
         self.sm.to(State.ACTIVE)
         self._bump_attention()               # an addressed turn keeps the conversation window open
         if source == "voice":
@@ -989,15 +1153,15 @@ class App:
         answer = ""
         narrator = self._spawn(self._progress_narrator()) if config.PROGRESS_SPEECH_S > 0 else None
         try:
-            config.dlog(f"turn: brain start (hermes={self.hermes_mode})")
+            config.dlog(f"turn: brain start (hermes={hermes_mode})")
             answer = await asyncio.wait_for(
                 brain.run_turn(text),
                 # Hermes runs a whole tool-calling task per turn; give run_turn's own
                 # timeout+reset room to fire first (+30s margin) instead of the core killing it.
-                timeout=(config.HERMES_TURN_TIMEOUT + 30 if self.hermes_mode else 120))
+                timeout=(config.HERMES_TURN_TIMEOUT + 30 if hermes_mode else 120))
             config.dlog(f"turn: brain done answer={answer[:80]!r}")
             trace.event("answer", text=answer)
-            answer = await self._deliver_answer(answer)
+            answer = await self._deliver_answer(answer, turn_id=turn_id)
         except asyncio.TimeoutError:
             config.dlog("turn: brain TIMEOUT")
             trace.event("turn_error", reason="timeout")
@@ -1024,30 +1188,38 @@ class App:
                 await self.emit({"type": "transcript", "role": "assistant",
                                  "text": f"{friendly} ({type(e).__name__}: {e})"})
         finally:
+            is_current = self.turn_id == turn_id
+            if is_current:
+                self.partial_answer = ""
+                self.turn_id = None
             if narrator is not None:
                 narrator.cancel()
-            self.sm.to(State.LISTENING)
+            if is_current and self.sm.state not in (State.PAUSED, State.OFF):
+                self.sm.to(State.LISTENING)
             # Hermes keeps its own context, but the panel's session history (and a later
             # switch back to the local brain) live in OUR store — persist the exchange,
             # which the local Brain does itself via history_add_user/assistant.
-            if self.hermes_mode and self.session_id is not None:
-                self.memory.add_turn(self.session_id, "user", text)
-                self.history.append({"role": "user", "content": text})
+            if hermes_mode and sid is not None:
+                self.memory.add_turn(sid, "user", text)
+                if sid == self.session_id:
+                    self.history.append({"role": "user", "content": text})
                 if answer:
-                    self.memory.add_turn(self.session_id, "assistant", answer)
-                    self.history.append({"role": "assistant", "content": answer})
-                self._trim()
+                    self.memory.add_turn(sid, "assistant", answer)
+                    if sid == self.session_id:
+                        self.history.append({"role": "assistant", "content": answer})
+                if sid == self.session_id:
+                    self._trim()
             self._spawn(self.emit_sessions())   # refresh sidebar (count/order)
             # Remember whether this turn drove the browser (continuation lock next turn, item 12).
             self._last_turn_used_browser = any(str(t).startswith("browser_") for t in self._turn_tools)
             # Learn from EVERY non-trivial turn — including failed / canceled / empty-answer
             # ones (those carry the strongest lesson signal). Snapshot the per-turn state so
             # an overlapping next turn can't clobber it. In Hermes mode, Hermes owns memory.
-            if self.memory_on and not self.hermes_mode and self.session_id is not None:
+            if memory_on and not hermes_mode and sid is not None:
                 self._spawn(self._learn_bg(text, answer, list(self._turn_outcomes),
-                                           list(self._turn_tools), self.session_id, prior))
+                                           list(self._turn_tools), sid, prior))
 
-    async def _deliver_answer(self, answer: str) -> str:
+    async def _deliver_answer(self, answer: str, turn_id=None) -> str:
         """Surface the brain's answer honestly. A junk/empty answer ('...') or a raw
         internal error string must never be what the user hears — translate both to a
         short human sentence and keep the raw detail in the panel/trace."""
@@ -1058,16 +1230,16 @@ class App:
             tts.chime("error")
             tts.speak(msg)
             await self.emit({"type": "transcript", "role": "system", "text": raw})
-            await self.emit({"type": "answer", "text": msg})
+            await self.emit({"type": "answer", "text": msg, "turnId": turn_id})
             return ""                        # don't persist the raw error as the exchange
         if raw in ("", "...", "…", ". . ."):
             trace.event("empty_answer")
             msg = "Hmm, I came up empty on that one. Mind rephrasing?"
             tts.chime("error")
             tts.speak(msg)
-            await self.emit({"type": "answer", "text": msg})
+            await self.emit({"type": "answer", "text": msg, "turnId": turn_id})
             return ""
-        await self.emit({"type": "answer", "text": answer})
+        await self.emit({"type": "answer", "text": answer, "turnId": turn_id})
         return answer
 
     def _friendly_error(self, e: Exception) -> str:
@@ -1100,16 +1272,19 @@ class App:
         except asyncio.CancelledError:
             pass
 
-    async def _confirm_from_audio(self, samples):
+    async def _confirm_from_audio(self, samples, cid):
         """A confirm prompt is open and the user spoke — interpret it as yes/no. Anything
         ambiguous is ignored (the panel buttons still work, and the 120s timeout denies)."""
         if tts.busy():
             # the question is still playing — this capture is likely our own echo
             config.dlog("[confirm] audio overlapped the prompt playback; ignoring (echo suspect)")
             return
+        epoch = self._audio_epoch
         try:
             text = await asyncio.wait_for(asyncio.to_thread(stt.transcribe, samples), timeout=20)
         except Exception:
+            return
+        if epoch != self._audio_epoch:
             return
         norm = re.sub(r"[^a-z' ]", " ", (text or "").lower())
         norm = re.sub(r"\s+", " ", norm).strip()
@@ -1126,17 +1301,21 @@ class App:
             config.dlog(f"[confirm] voice reply not a clear yes/no, ignoring: {text!r}")
             return
         config.dlog(f"[confirm] voice reply {text!r} -> {allow}")
-        trace.event("voice_confirm", text=text, allow=allow)
+        if cid not in self._pending_confirms or self._pending_confirms[cid].done():
+            return
+        self._resolve_confirm(cid, allow)
+        trace.event("voice_confirm", allow=allow)
         await self.emit({"type": "transcript", "role": "user", "text": text})
-        for cid in list(self._pending_confirms):
-            self._resolve_confirm(cid, allow)
 
     # --- TTS (streamed sentences) --------------------------------------
-    def on_assistant_delta(self, text: str):
+    def on_assistant_delta(self, text: str, turn_id=None):
         """Called on the loop thread as tokens stream in."""
+        if turn_id is not None and turn_id != self.turn_id:
+            return
         if self.kill_event and self.kill_event.is_set():
             return   # killed mid-stream: stop feeding the overlay + TTS
-        self._spawn(self.emit({"type": "assistant_delta", "text": text}))
+        self.partial_answer += text
+        self._spawn(self.emit({"type": "assistant_delta", "text": text, "turnId": self.turn_id}))
         self._sentence_buf += text
         last = 0
         for match in _SENTENCE_END.finditer(self._sentence_buf):
@@ -1188,6 +1367,7 @@ class App:
         # knows models are warm (talking before this can race a model load).
         config.dlog("[core] warm complete — ready")
         await self.emit(self._caps_msg())
+        self.ready = True
         await self.emit({"type": "ready"})
         tts.chime("ready")
 
@@ -1212,25 +1392,27 @@ class App:
 
     # --- safety round-trips (awaited by the tool layer) ----------------
     async def request_confirm(self, question: str, danger: bool) -> bool:
+        if self.decision or not self.clients:
+            return False
         self._confirm_seq += 1
-        cid = str(self._confirm_seq)
+        cid = f"{self.gateway.instance}-{self._confirm_seq}"
         fut = self.loop.create_future()
         self._pending_confirms[cid] = fut
-        await self.emit({"type": "confirm_request", "id": cid,
-                         "question": question, "danger": danger})
-        # With the mic open, the user can ANSWER by voice too — route the next utterance
-        # to the yes/no interpreter instead of dropping it because a turn is in flight.
-        # (Set BEFORE speaking so there's no ungated ordering window.)
+        self.decision = {"type": "confirm_request", "id": cid, "question": question,
+                         "danger": danger, "seconds": 120}
         self._awaiting_voice_confirm = self.open_mic
-        if danger or self.open_mic:           # also speak the prompt (never voice-only, §9)
-            tts.speak(question + (" Say yes or no." if self.open_mic else ""))
         try:
+            await self.emit(self.decision)
+            if danger or self.open_mic:
+                tts.speak(question + (" Say yes or no." if self.open_mic else ""))
             return await asyncio.wait_for(fut, timeout=120)
         except asyncio.TimeoutError:
             return False
         finally:
             self._awaiting_voice_confirm = False
             self._pending_confirms.pop(cid, None)
+            self.decision = None
+            await self.emit({"type": "decision_closed", "id": cid})
 
     def _resolve_confirm(self, cid, allow: bool):
         fut = self._pending_confirms.get(cid)
@@ -1238,18 +1420,31 @@ class App:
             fut.set_result(allow)
 
     async def preview(self, desc: str) -> bool:
-        """Shadow-mode cancelable countdown. True = proceed, False = canceled."""
-        self._cancel_action = asyncio.Event()
-        await self.emit({"type": "action", "status": "preview",
-                         "desc": desc, "seconds": PREVIEW_SECONDS})
-        try:
-            await asyncio.wait_for(self._cancel_action.wait(), timeout=PREVIEW_SECONDS)
-            await self.emit_action("-", "canceled", desc)
+        """Fail closed unless a visible panel acknowledges this exact preview."""
+        if self.decision or not self.clients:
             return False
-        except asyncio.TimeoutError:
-            return True
+        self._confirm_seq += 1
+        cid = f"{self.gateway.instance}-{self._confirm_seq}"
+        self._cancel_action = asyncio.Event()
+        self._preview_visible = asyncio.Event()
+        self.decision = {"type": "action", "status": "preview", "id": cid,
+                         "desc": desc, "seconds": PREVIEW_SECONDS}
+        try:
+            await self.emit(self.decision)
+            try:
+                await asyncio.wait_for(self._preview_visible.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                return False
+            try:
+                await asyncio.wait_for(self._cancel_action.wait(), timeout=PREVIEW_SECONDS)
+            except asyncio.TimeoutError:
+                return (not self._cancel_action.is_set() and self.enable_actions
+                        and not self.kill_event.is_set() and bool(self.clients))
+            return False
         finally:
+            self.decision = None
             self._cancel_action = None
+            await self.emit({"type": "decision_closed", "id": cid})
 
     # --- history --------------------------------------------------------
     def build_messages(self) -> list[dict]:

@@ -91,7 +91,7 @@ function createApp() {
 function toggleApp() { if (appWin) appWin.isVisible() ? appWin.hide() : (appWin.show(), appWin.focus(), syncOrbState()); }
 function showApp() { if (appWin) { appWin.show(); appWin.focus(); syncOrbState(); } }
 function syncOrbState() { if (appWin && orbWin && !appWin.isDestroyed()) appWin.webContents.send('orb-visible', orbWin.isVisible()); }
-function toOrb(name) { if (orbWin && !orbWin.isDestroyed()) orbWin.webContents.send('hotkey', name); }
+
 
 // Orb show/hide, kept in sync with the panel so it can bring the orb back.
 function setOrbVisible(v) {
@@ -103,32 +103,88 @@ function setOrbVisible(v) {
 function hideOverlay() { setOrbVisible(false); if (appWin) appWin.hide(); }
 function showOverlay() { setOrbVisible(true); }
 
-// Turn off: tell the Python core to shut down (via whichever window's WebSocket is
-// connected), then quit Electron. Send to BOTH renderers so the shutdown gets through
-// even if one WS happens to be down.
-function turnOff() {
-  app.isQuiting = true;
-  for (const w of [appWin, orbWin]) {
-    try { if (w && !w.isDestroyed()) w.webContents.send('core-shutdown'); } catch (e) { /* */ }
+const CoreConnection = require('./core-connection');
+let quitting = false, previewRaised = false;
+const orbEvents = new Set(['connection','state','recording','speaking','level','orb','orb_color','decision_closed']);
+function deliver(win, msg) {
+  if (!win || win.isDestroyed()) return;
+  if (win === orbWin && !orbEvents.has(msg.type)) {
+    if (msg.type !== 'confirm_request' && msg.status !== 'preview') return;
+    msg = { type: 'action', status: 'preview' };
   }
-  setTimeout(() => app.quit(), 500);   // let a renderer send the WS shutdown first
+  win.webContents.send('core-event', msg);
 }
-
+const core = new CoreConnection(msg => {
+  const hasApp = appWin && !appWin.isDestroyed();
+  if (msg.status === 'preview' && hasApp && !appWin.isVisible()) {
+    previewRaised = true;
+    appWin.showInactive();
+  }
+  if ((msg.type === 'decision_closed' || (msg.type === 'connection' && !msg.online)) && previewRaised) {
+    if (hasApp && !appWin.isFocused()) appWin.hide();
+    previewRaised = false;
+  }
+  if (msg.type === 'recording' || msg.type === 'connection') {
+    const state = core.online ? (core.snapshot.get('recording')?.on ? 'Mic on' : 'Mic off') : 'Reconnecting';
+    tray?.setToolTip('ProjectXY · ' + state);
+  }
+  if (quitting && msg.type === 'state' && msg.state === 'off') {
+    app.isQuiting = true;
+    app.quit();
+    return;
+  }
+  deliver(appWin, msg);
+  deliver(orbWin, msg);
+});
+function turnOff() {
+  if (quitting) return;
+  quitting = true;
+  if (!core.send({ type: 'shutdown' })) return shutdownFailed();
+  setTimeout(() => { if (!app.isQuiting) shutdownFailed(); }, 18000);
+}
+function shutdownFailed() {
+  quitting = false;
+  showApp();
+  deliver(appWin, { type: 'notice', text: 'Could not confirm shutdown. Check the core and retry.' });
+}
+function control(name) {
+  const type = { talk: 'listen_toggle', pause: core.snapshot.get('state')?.state === 'paused' ? 'resume' : 'pause', kill: 'kill' }[name];
+  if (!core.send({ type })) showApp();
+}
 function registerHotkeys() {
-  globalShortcut.register('Control+Alt+J', () => toOrb('talk'));
-  globalShortcut.register('Control+Alt+P', () => toOrb('pause'));
-  globalShortcut.register('Control+Alt+.', () => toOrb('kill'));
-  globalShortcut.register('Control+Alt+O', () => toggleApp());
+  const failed = [];
+  for (const [key, action] of Object.entries({ J:'talk', P:'pause', '.':'kill', O:'panel' })) {
+    const chord = 'Control+Alt+' + key;
+    if (!globalShortcut.register(chord, action === 'panel' ? toggleApp : () => control(action))) failed.push(chord);
+  }
+  if (failed.length) tray?.displayBalloon({ title: 'Shortcuts unavailable', content: failed.join(', ') });
 }
+ipcMain.on('core-ready', ev => {
+  const win = BrowserWindow.fromWebContents(ev.sender);
+  if (win !== appWin && win !== orbWin) return;
+  deliver(win, { type: 'connection', online: core.online });
+  for (const msg of core.snapshot.values()) deliver(win, msg);
+  if (win === appWin) core.send({ type: 'get_history' });
+});
+ipcMain.on('core-command', (ev, msg) => {
+  if (!msg || typeof msg !== 'object') return;
+  const fromApp = appWin && !appWin.isDestroyed() && ev.sender === appWin.webContents;
+  const fromOrb = orbWin && !orbWin.isDestroyed() && ev.sender === orbWin.webContents;
+  if (!fromApp && !(fromOrb && msg.type === 'listen_toggle')) return;
+  if (!core.send(msg)) {
+    if (fromOrb) showApp();
+    deliver(appWin, { type: 'ack', ok: false, requestId: msg.requestId, error: 'Offline. Try again when connected.' });
+  }
+});
 
 function createTray() {
   tray = new Tray(trayIcon());
   tray.setToolTip('ProjectXY (Jarvis) — click to open panel');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open control panel  (Ctrl+Alt+O)', click: showApp },
-    { label: 'Talk  (Ctrl+Alt+J)', click: () => toOrb('talk') },
-    { label: 'Pause / resume  (Ctrl+Alt+P)', click: () => toOrb('pause') },
-    { label: 'STOP  (Ctrl+Alt+.)', click: () => toOrb('kill') },
+    { label: 'Talk  (Ctrl+Alt+J)', click: () => control('talk') },
+    { label: 'Pause / resume  (Ctrl+Alt+P)', click: () => control('pause') },
+    { label: 'STOP  (Ctrl+Alt+.)', click: () => control('kill') },
     { type: 'separator' },
     { label: 'Hide overlay (run in background)', click: hideOverlay },
     { label: 'Show overlay', click: showOverlay },
@@ -164,6 +220,10 @@ ipcMain.on('set-orb-visible', (_e, v) => setOrbVisible(!!v));
 ipcMain.on('turn-off', turnOff);
 ipcMain.on('quit', () => { app.isQuiting = true; app.quit(); });
 
-app.whenReady().then(() => { createOrb(); createApp(); createTray(); registerHotkeys(); });
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-navigate', event => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+});
+app.whenReady().then(() => { createOrb(); createApp(); createTray(); registerHotkeys(); core.connect(); });
 app.on('will-quit', () => globalShortcut.unregisterAll());
 app.on('window-all-closed', () => { /* stay alive in the tray */ });

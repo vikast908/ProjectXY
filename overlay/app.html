@@ -23,7 +23,7 @@
       </div>
     </div>
     <div class="topright">
-      <span id="statepill" class="statepill idle">Idle</span>
+      <span id="statepill" role="status" class="statepill idle">Idle</span>
       <span id="conn" class="conn off">connecting…</span>
       <span class="top-sep" aria-hidden="true"></span>
       <button id="membtn" class="icon-btn" title="Memory — what Jarvis has learned" aria-label="Memory">
@@ -63,7 +63,11 @@
         </div>
       </div>
 
+      <div id="preview" role="alert" class="hidden">
+        <span id="preview-label"></span><button id="cancel-step" class="btn">Cancel step</button>
+      </div>
       <main id="chatwrap">
+        <button id="latest" class="mini hidden">Jump to latest ↓</button>
         <div id="empty" class="empty">
           <div class="empty-emblem" aria-hidden="true">
             <svg viewBox="0 0 48 48" fill="none">
@@ -111,11 +115,13 @@
           <span>You can answer by voice — say <b>yes</b> or <b>no</b>.</span>
         </div>
         <div class="confirm-btns">
+          <button id="choose-local" class="btn hidden">Use local speech</button>
           <button id="confirm-deny" class="btn">Deny</button>
           <button id="confirm-allow" class="btn danger">Allow</button>
         </div>
       </div>
 
+      <div id="notice" class="hidden" role="status"></div>
       <section id="settings" class="page hidden" aria-label="Settings">
         <div class="page-head">
           <div class="page-head-inner">
@@ -149,7 +155,7 @@
                   <div class="set-item">
                     <div class="set-meta">
                       <label for="attention">Attention mode</label>
-                      <span class="set-desc">Choose when open-mic speech is sent to Jarvis</span>
+                      <span class="set-desc">Smart checks the wake phrase after transcription. Follow-ups are accepted during the conversation window.</span>
                     </div>
                     <select id="attention">
                       <option value="smart">Smart — require “Jarvis”</option>
@@ -173,6 +179,18 @@
                       <option value="auto">Local Whisper — Auto</option>
                       <option value="gpu">Local Whisper — GPU</option>
                       <option value="cpu">Local Whisper — CPU</option>
+                    </select>
+                  </div>
+                  <div class="set-item">
+                    <div class="set-meta">
+                      <label for="ttsbackend">Speech output</label>
+                      <span class="set-desc">Cloud sends reply text to OpenRouter. Local speech can still use a cloud brain.</span>
+                    </div>
+                    <select id="ttsbackend">
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="auto">Cloud with local fallback</option>
+                      <option value="kokoro">Local · Kokoro preferred</option>
+                      <option value="sapi">Local · Windows voice</option>
                     </select>
                   </div>
                   <div class="set-item" id="voicerow">
@@ -247,7 +265,7 @@
                   <div class="set-item">
                     <div class="set-meta">
                       <label for="hermes">Hermes Agent brain</label>
-                      <span class="set-desc">Experimental — route turns to Hermes over ACP</span>
+                      <span class="set-desc">Hermes manages its own tools and memory. The switches here govern ProjectXY and requests Hermes forwards for approval. Resuming a chat starts a fresh Hermes context.</span>
                     </div>
                     <label class="switch"><input type="checkbox" id="hermes" /><span class="slider"></span></label>
                   </div>
@@ -389,12 +407,13 @@
           <div class="page-head-inner">
             <div>
               <h2>Memory</h2>
+              <p class="page-sub">Learning controls recall and new memories. Chat history and diagnostics are separate.</p>
               <p id="memcounts" class="page-sub">0 facts · 0 lessons · 0 sessions</p>
             </div>
             <div class="page-head-actions">
               <label class="mem-toggle-wrap">
                 <span>Recall + auto-learn</span>
-                <label class="switch"><input type="checkbox" id="memtoggle" /><span class="slider"></span></label>
+                <label class="switch"><input type="checkbox" aria-label="Use and learn memories" id="memtoggle" /><span class="slider"></span></label>
               </label>
               <button id="memoryclose" class="icon-btn" title="Close (Esc)" aria-label="Close memory">
                 <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -411,7 +430,7 @@
                 <p>Synthesized summary of preferences and context — edit freely</p>
               </div>
               <div class="mem-profile-box">
-                <textarea id="memprofile" rows="3" placeholder="Synthesized from your facts by background consolidation — edit freely."></textarea>
+                <textarea aria-label="Memory profile" maxlength="600" id="memprofile" rows="3" placeholder="Synthesized from your facts by background consolidation — edit freely."></textarea>
                 <div class="mem-profile-actions">
                   <button id="memprofilesave" class="mini primary-mini">Save profile</button>
                 </div>
@@ -448,7 +467,8 @@
 
       <div id="composer-wrap">
         <div id="composer">
-          <input id="typebox" placeholder="Ask Jarvis anything, or say “Jarvis”…" spellcheck="true" aria-label="Type a message" />
+          <textarea id="typebox" rows="1" placeholder="Ask Jarvis anything…" spellcheck="true" aria-label="Type a message"></textarea>
+          <div id="route" role="status">Connecting…</div>
           <div class="composer-bar">
             <div class="composer-left">
               <button id="listen" class="micbtn" title="Start / stop the open mic">

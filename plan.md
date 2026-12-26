@@ -171,6 +171,14 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
   Conciseness, Toxicity). Same-day payoff: caught + fixed the reasoning-starvation memory bug and a
   mis-scoped evaluator. Spoken **"stop"** mid-task (`VOICE_STOP`) landed alongside. (design §0)
 
+> **Update 2026-12-26 (Reliability, privacy & auth pass):** Single authenticated local WebSocket
+> gateway (`core/gateway.py` + `overlay/core-connection.js` + `scripts/core_health.py`), OpenRouter
+> Fish Audio defaults with cloud STT consent gate, desktop control off + `ask` permission default on
+> new profiles, Stop/Cancel/preview/actionId hardening across desktop/browser/Hermes, atomic
+> preference rollback + resync (`core/preferences.py`), FTS5 token quoting, trace redaction, compact
+> `680×480` / high-DPI UI fixes, and isolated regression tests (`tests/`, `scripts/scratch_core.py`,
+> `scripts/test_bridge.py` — 41 tests passing). See `design.md` §0 and `improvement-plan.md`.
+
 ## 5. Risks & mitigations
 - **Model capability (vision/tools) unconfirmed** → P0.1 gates the build; design degrades to UIA/OCR text if vision is absent.
 - **UIA coverage uneven** → scope to focused window, filter, cap; OCR/vision fallback (design §5).
@@ -178,4 +186,4 @@ Chat ~1–2.5s · Vision ~3–8s · Action step multi-second. UI acknowledges in
 - **History/image token growth** → prune stale screenshots, keep only latest, summarize (design §4).
 - **Barge-in is hard** → v1 mic-gating; real AEC deferred to P3.2.
 - **Latency** → three budgets + instant UI acknowledgment; GPU recommended.
-- **Privacy** → voice local; screen content leaves the machine on perception; personal machine only; visible active-indicator.
+- **Privacy** → OpenRouter Fish Audio is the default for STT and TTS (cloud STT requires explicit consent before opening the mic; local faster-whisper / optional Kokoro / SAPI remain selectable); screen content leaves the machine on perception/remote vision; default diagnostics redact transcripts and payloads; personal machine only; visible active-indicator.

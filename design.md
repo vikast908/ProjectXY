@@ -10,6 +10,52 @@ perception, state, UI/UX, and safety.
 
 ## 0. AS-BUILT — current implementation (authoritative; supersedes later sections where they differ)
 
+### Update — 2026-12-26 (Reliability, privacy, auth gateway & UI audit — supersedes older transport/default notes below)
+
+- **Single authenticated local connection:** `core/gateway.py` publishes a per-run port, PID, instance ID,
+  and token to `data/core-endpoint.json`. Only Electron's main process (`overlay/core-connection.js`)
+  reads credentials and maintains the WebSocket; renderers talk only over scoped IPC (`overlay/preload.js`).
+  `overlay/core-connection.js` clears pending timers and ignores events from stale sockets (`this.ws !== ws`).
+  `scripts/supervisor.ps1` and `scripts/restart_and_update.ps1` use `scripts/core_health.py` (authenticated
+  health probe receiving no user data) and verify PID/command line before stopping a previous core.
+- **Speech defaults & privacy:** OpenRouter Fish Audio is the default for both STT (`fish-audio/transcribe-2-pro:free`)
+  and TTS (`fish-audio/s3-pro:free`). Local `faster-whisper` (STT) and separately installed `Kokoro`
+  (commented out in `requirements.txt`) or Windows `SAPI` (TTS) remain selectable. Opening the mic on
+  cloud STT requires explicit user consent (`cloud_consent` event) before audio capture starts.
+  Default `trace.jsonl` and `actions` logs omit raw transcripts and tool payloads (`PROJECTXY_VERBOSE_DIAGNOSTICS=1`
+  opts back in). `capture_screen` explicitly labels remote vision calls (`"Describing the screen (remote vision)"`).
+- **Safety, cancellation & action tracking:** New profiles default to **desktop control off**
+  (`enable_actions=False`) and **`permission_mode="ask"`** (destructive actions require confirmation).
+  Stop/Pause/mic-off discard held semantic-endpointing audio (`_audio_epoch`), deny pending confirmations,
+  and cancel previews. `_ptt_active` prevents duplicate consent prompts on unmatched PTT release.
+  `on_kill()` preserves `State.PAUSED`/`State.OFF`. Every desktop (`permissions.guarded`) and browser
+  (`tools._dispatch_browser`) action uses a consistent `actionId`, logs/emits `"unknown"` on cancellation,
+  and emits `"canceled"` if aborted before dispatch. Previews require visible panel acknowledgement,
+  render in flex flow above the chat with an explicit **Cancel step** button, and fail closed if the
+  last client disconnects.
+- **Turn/session integrity & Hermes isolation:** `_start_turn()` captures local `turn_id`, `sid`,
+  `hermes_mode`, and `memory_on` so a preempted turn's `finally:` never clobbers a newer turn or writes
+  Hermes history to the wrong session. `answer` carries `turnId`. `HermesBrain` tracks `_turn_id` and
+  maps `toolCallId`/`id` to stable `actionId`s so late chunks cannot leak across turns and out-of-order
+  updates hit the right activity row. `HERMES_MCP_SERVERS` is exposed only when actions are enabled in
+  `allow` mode without shadow preview.
+- **Atomic preferences & memory scope:** `core/preferences.py` validates inputs, saves atomically before
+  applying side effects, rolls back on `OSError`, and `gateway.py` re-emits `config`/`orb`/`orb_color`/
+  `memory_state` on failure. Durable request IDs (`requests` table) deduplicate retries. Disabling
+  memory blocks `remember`/`recall` tools in both schemas and dispatch. `Store.search_turns()` quotes
+  FTS5 tokens so reserved words and punctuation work cleanly. `clear_history`/`delete_session` emit
+  `sessionId: null`.
+- **Panel & orb polish (verified at `980×680`, `680×480`, 1.25–2.0× DPI):** Sidebar auto-collapses at
+  `<= 800px` and when opening Settings/Memory on compact windows; `.page` stacks above the sidebar drawer;
+  Settings wraps cleanly at high DPI and includes bottom-aware scroll-spy; read-only past chats show a
+  compact `"Read only · Resume to reply"` footer with `Stop` kept reachable; empty `.acount` pills are
+  hidden; sidebar preserves scroll and focus across refreshes; confirm modal traps focus and guards
+  `priorFocus`; Orb uses non-color-only state rings (solid cyan = mic, double amber = decision, dashed
+  grey = offline), snaps immediately in reduced motion, and clears drag state on `pointerup`/`pointercancel`/`blur`.
+- **Isolated verification:** `tests/test_controls.py` (26 backend tests) + `tests/test_panel.py` (15
+  Playwright tests) + `scripts/test_bridge.py` (Node/Python auth probe) + `scripts/scratch_core.py`.
+  See `improvement-plan.md` for measured offline baselines and remaining live caveats.
+
 The system is built and running. Deltas from the original plan below:
 
 - **Two windows, not one full-screen overlay.**

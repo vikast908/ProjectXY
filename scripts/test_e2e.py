@@ -1,9 +1,4 @@
-"""Headless end-to-end test of the agent loop over the WS protocol (no mic/GUI).
-
-Starts the core in-process, connects as a fake overlay, sends a typed question,
-and prints the streamed reply — exercising brain + WS + state transitions against
-the live model. Run:  python scripts/test_e2e.py "your question"
-"""
+"""Offline core + WebSocket test. Add --live to send a question to OpenRouter."""
 from __future__ import annotations
 
 import asyncio
@@ -15,13 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import websockets  # noqa: E402
 
-from core import config  # noqa: E402
-from core.main import App  # noqa: E402
-
-
-async def fake_overlay(question: str):
-    uri = f"ws://{config.WS_HOST}:{config.WS_PORT}"
-    async with websockets.connect(uri) as ws:
+async def fake_overlay(question, path):
+    from core.gateway import login
+    endpoint = json.loads(path.read_text())
+    async with websockets.connect(f"ws://127.0.0.1:{endpoint['port']}") as ws:
+        await login(ws, endpoint)
         done = asyncio.Event()
 
         async def reader():
@@ -48,24 +41,16 @@ async def fake_overlay(question: str):
         await ws.send(json.dumps({"type": "text", "text": question}))
         try:
             await asyncio.wait_for(done.wait(), timeout=90)
-        except asyncio.TimeoutError:
-            print("\n[timeout]")
-        rtask.cancel()
+        finally:
+            rtask.cancel()
+            await asyncio.gather(rtask, return_exceptions=True)
 
 
 async def main():
-    q = sys.argv[1] if len(sys.argv) > 1 else \
-        "In one sentence, who are you and what can you help with?"
-    app = App()
-    server = asyncio.create_task(app.run())
-    await asyncio.sleep(1.0)          # let the WS server bind
-    await fake_overlay(q)
-    await asyncio.sleep(0.2)
-    server.cancel()
-    try:
-        await server
-    except asyncio.CancelledError:
-        pass
+    from scratch_core import scratch_core
+    args = [arg for arg in sys.argv[1:] if arg != "--live"]
+    async with scratch_core(live="--live" in sys.argv) as path:
+        await fake_overlay(args[0] if args else "Who are you?", path)
 
 
 if __name__ == "__main__":

@@ -67,30 +67,34 @@ loud, get a spoken answer grounded in your actual screen, and optionally have it
 | FR-16 | Every turn is written to a **machine-readable trace** (`data/trace.jsonl`) with full transcript, tool calls + results, and errors, for after-the-fact debugging. |
 | FR-17 | The user can **run the agent in the background** (hide the overlay; voice + hotkeys stay live) and **turn it off** (stop core + overlay), from the tray and the panel. |
 | FR-18 | A task stays **inside its context**: once the agent takes a **mutating** browser action (open/click/type), it uses only browser tools for the rest of that turn — it must not type/click into other apps or open desktop apps (no cross-context leakage). Read-only browser inspection does not lock the desktop. |
-| FR-19 | Spoken output is **customizable** — selectable **voice & accent** (US / UK English + Hindi, male & female), **speed**, and **audio effects** (deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper). All local (no keys/cloud); chosen in the panel, persisted, with a live preview. |
+| FR-19 | Spoken output is **customizable** — selectable backend (**OpenRouter Fish Audio** default, optional separately installed local **Kokoro** with US/UK/Hindi voices, or Windows **SAPI**), **voice**, **speed**, and **audio effects** (deep, chipmunk, echo, reverb, robot, telephone, drama, horror, radio, whisper); chosen in the panel, persisted, with a live preview. |
 | FR-20 | (Optional) The agent can route turns to a locally-installed **Hermes Agent** brain over ACP instead of the built-in loop — with ProjectXY's Windows actuators exposed to Hermes via MCP, and Hermes's action-approval requests surfaced through the same visual+spoken confirm (FR-9). Opt-in toggle; the built-in loop stays the default and is unchanged. |
-| ~~FR-21~~ | *(Removed 2026-07-06.)* Pluggable alternative STT/TTS engines were reverted — their isolated GPU workers hung and hogged the GPU. **STT** = faster-whisper only (device-selectable: GPU Large V3 Turbo / CPU distil-small.en); **TTS** = Kokoro only. All local. |
+| ~~FR-21~~ | *(Updated 2026-12-26; previously reverted 2026-07-06.)* Pluggable isolated GPU workers were reverted. Current defaults use **OpenRouter Fish Audio** for STT and TTS; **local faster-whisper** (GPU/CPU) and separately installed **local Kokoro** / Windows **SAPI** remain selectable in Settings. |
 | ~~FR-22~~ | *(Removed 2026-07-06.)* Voice cloning is gone (it was tied to the removed TTS engine). |
 | FR-23 | The ambient **orb is customizable** — a library of switchable designs and a **user-chosen orb color** (or "auto", state-reactive). Chosen in the panel, persisted. |
 | FR-24 | ✅ **Attention gate / wake word.** In `"smart"` mode the open mic only answers speech addressed to the agent — a wake phrase (`config.WAKE_PHRASES`: "jarvis" / "hey jarvis" / variants; word-boundary matched) or any utterance inside an active conversation window (`ATTENTION_WINDOW_S=75s`, reset by every addressed turn / end of speech / PTT / barge-in). Unaddressed speech is traced and shown as a faint panel toast, never sent to the LLM. Modes: `smart` (default) / `always`; persisted in `ui_prefs.json`; WS `set_attention`. PTT and typed input are always addressed. |
 | FR-25 | ✅ **Production feedback layer.** Earcons (`core/audio/earcons.py`, `tts.chime()`, flag `EARCONS`): numpy-synthesized cues — listen / off / ack / error / ready — routed through the TTS audio queue (`put_nowait`) so they never block or fight speech. Errors are translated to one human sentence before speaking (`_friendly_error`); raw error strings are never spoken. Progress narration (`_progress_narrator`, `PROGRESS_SPEECH_S=12s`) speaks "Still working…" during long silent turns. Ready signal: WS `{type:"ready"}` + ready chime after models warm. |
-| FR-26 | ✅ **Self-healing ops.** `scripts/supervisor.ps1`: TCP health-checks port 8765 every 20s; 2 consecutive failures → relaunches core + overlay; logs to `data/supervisor.log`; registered at logon by `install_autostart.ps1`. A `data/.maintenance` marker prevents the supervisor from fighting intentional stops (written by "Turn off" / `restart_and_update.ps1`; removed by `run.ps1`). Mic hot-swap recovery (`MIC_RECOVER`, `MIC_RECOVER_INTERVAL_S=2s`) reopens the input stream on headset unplug and announces "Microphone is back." Audio ducking (`core/audio/ducking.py`, pycaw, `DUCK_OTHERS`, `DUCK_FACTOR=0.3`) lowers other apps' volume while the assistant speaks. Single-instance guard exits loudly on a duplicate 8765 bind. Atomic config writes (`config.save_json`, temp+`os.replace`). |
+| FR-26 | ✅ **Self-healing ops.** `scripts/supervisor.ps1` runs the authenticated health probe (`scripts/core_health.py`, using `data/core-endpoint.json`) every 20s; 2 consecutive failures → relaunches core + overlay (matching only this profile's verified `core.main` PID and Electron binary); logs to `data/supervisor.log`; registered at logon by `install_autostart.ps1`. A `data/.maintenance` marker prevents the supervisor from fighting intentional stops (written by "Turn off" / `restart_and_update.ps1`; removed by `run.ps1`). Mic hot-swap recovery (`MIC_RECOVER`, `MIC_RECOVER_INTERVAL_S=2s`) reopens the input stream on headset unplug and announces "Microphone is back." Audio ducking (`core/audio/ducking.py`, pycaw, `DUCK_OTHERS`, `DUCK_FACTOR=0.3`) lowers other apps' volume while the assistant speaks. Single-instance guard exits loudly on a duplicate bind. Atomic config writes (`config.save_json`, temp+`os.replace`). |
 
 ## 6. Non-functional requirements
 
 - **NFR-Latency:** No single latency target — **three budgets** (see `design.md` §Latency):
   chat turn ~1–2.5s to first audio; vision turn ~3–8s; action step multi-second. The UI must
   **acknowledge input instantly** to mask round-trip latency.
-- **NFR-Privacy:** Voice stays **local** (STT + TTS). **Screen content (screenshots/text) goes
-  to OpenRouter/DeepSeek** when perception runs — user must be able to see when mic/screen is
-  active. Run on a **personal machine**, not a work-managed device. **If optional Langfuse tracing
-  is enabled** (off by default; see NFR-Observability), transcripts + screen descriptions are also
-  sent to the configured Langfuse instance — a deliberate opt-in, gated on the user's own keys.
+- **NFR-Privacy:** By default, **OpenRouter Fish Audio is used for STT and TTS**, so captured
+  speech may be sent to OpenRouter before wake-word filtering unless the user selects local speech
+  (`faster-whisper` for STT; separately installed `Kokoro` or Windows SAPI for TTS). The UI
+  discloses the active speech route and asks for consent before opening the mic on cloud STT.
+  **Screen content (screenshots/text) goes to OpenRouter/DeepSeek** when perception runs — user
+  must be able to see when mic/screen is active. Run on a **personal machine**, not a work-managed
+  device. Default local trace logs omit raw transcripts and tool payloads. **If optional Langfuse
+  tracing is enabled** (off by default; see NFR-Observability), transcripts + screen descriptions
+  are also sent to the configured Langfuse instance — a deliberate opt-in, gated on the user's own keys.
 - **NFR-Safety:** Autonomy is bounded — kill hotkey (always), a spoken **"stop"/"cancel"** that aborts
-  a running task (2026-07-06), destructive-action confirmation *(in `ask` **permission mode**; the
-  shipped default is `allow` — destructive actions run without a prompt, guarded by the kill switch,
-  spoken "stop", and `ask_user` — Settings → Permissions, design §0 2026-07-06)*, a shadow/preview
-  period before trusting full autonomy, and a full action log.
+  a running task (2026-07-06), desktop control **off by default** on new profiles, destructive-action
+  confirmation *(default `ask` permission mode on new profiles; `allow` runs without a prompt, guarded
+  by the kill switch, spoken "stop", and `ask_user` — Settings → Permissions)*, a shadow/preview
+  period with explicit Cancel before trusting full autonomy, and a full action log.
 - **NFR-Cost:** Model is cheap ($0.09/$0.18 per 1M; caching cuts 60–80%), but **image tokens
   and re-sent history compound** — perception is on-demand and history is pruned (see `design.md`).
 - **NFR-Reliability:** Screen perception must **degrade gracefully** — if the model turns out

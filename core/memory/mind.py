@@ -451,7 +451,7 @@ def propose_skill(store, user_text: str, tool_sequence: list, answer: str, outco
 def _write_skill(name: str, triggers: str, steps: str, description: str = "",
                  tool_sequence=None) -> None:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "skill"
-    path = config.ROOT / "skills" / f"auto-{slug}.md"
+    path = config.SKILLS_DIR / f"auto-{slug}.md"
     # Allow refinement of auto-skills over time (item 14), but never clobber one the user
     # has adopted/edited (detected by the removal of the auto-generated marker).
     if path.exists():

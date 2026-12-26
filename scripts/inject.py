@@ -13,14 +13,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import websockets  # noqa: E402
 
-from core import config  # noqa: E402
+from core.gateway import ENDPOINT, login  # noqa: E402
 
 
 async def main():
     q = sys.argv[1] if len(sys.argv) > 1 else \
         "Introduce yourself in two short sentences and suggest one thing I could ask you to do."
-    uri = f"ws://{config.WS_HOST}:{config.WS_PORT}"
+    endpoint = json.loads(ENDPOINT.read_text())
+    uri = f"ws://127.0.0.1:{endpoint['port']}"
     async with websockets.connect(uri) as ws:
+        await login(ws, endpoint)
         await ws.send(json.dumps({"type": "text", "text": q}))
         try:
             while True:

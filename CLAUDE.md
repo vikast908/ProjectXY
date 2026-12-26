@@ -5,13 +5,13 @@ Auto-loaded guidance for **any** AI session working in this repo. Read this, the
 lessons list and current state. These rules exist because we already hit each failure once.
 
 **What this is:** "Jarvis", an always-on Windows 11 voice + screen overlay agent. A Python **core**
-(`python -m core.main`, WebSocket `127.0.0.1:8765`) + an Electron **overlay** (ambient orb + control
-panel). Brain = `deepseek/deepseek-v4-flash` (OpenRouter); STT = faster-whisper (GPU `large-v3-turbo` /
-CPU `distil-small.en`, device-selectable — §Voice input);
-TTS = Kokoro (local, **voice/accent/speed/effect configurable** — §Voice); browser control =
-Playwright/CDP. **Optional:** route turns to a local **Hermes Agent** over ACP instead of the built-in
-loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§0 = as-built) → `plan.md`
-→ `roadmap.md`.
+(`python -m core.main`, authenticated local WebSocket via `core/gateway.py`, published to
+`data/core-endpoint.json`) + an Electron **overlay** (ambient orb + control panel connected through
+one main-process socket `overlay/core-connection.js`). Default STT/TTS = OpenRouter Fish Audio
+(cloud STT requires consent before mic open; local faster-whisper and separately installed Kokoro /
+Windows SAPI remain selectable); browser control = Playwright/CDP. **Optional:** route turns to a
+local **Hermes Agent** over ACP instead of the built-in loop (`hermes_mode`, opt-in — §Hermes).
+Doc set: `prd.md` → `design.md` (§0 = as-built) → `plan.md` → `roadmap.md` → `improvement-plan.md`.
 
 ## Running & restarting (do it exactly — these traps cost real time)
 
@@ -29,8 +29,9 @@ loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§
   wraps it) stops app+Hermes, `git pull`s the Hermes checkout (NousResearch/hermes-agent) + runs
   `hermes update`, then relaunches core+overlay. Update runs BEFORE the core starts, so the Hermes brain
   (which spawns `hermes acp` from that install) always gets the latest.
-- **Supervisor** (`scripts/supervisor.ps1`): TCP health-checks port 8765 every 20s; 2 failures →
-  relaunches core + overlay; registered at logon by `install_autostart.ps1`. **`data/.maintenance`
+- **Supervisor** (`scripts/supervisor.ps1`): runs the authenticated probe `scripts/core_health.py`
+  every 20s (reads `data/core-endpoint.json`; receives no user data); 2 failures → verifies PID/cmd
+  and relaunches core + overlay; registered at logon by `install_autostart.ps1`. **`data/.maintenance`
   marker**: written by "Turn off" (`core._shutdown`) and `restart_and_update.ps1`, removed by
   `run.ps1` — while it exists the supervisor skips restarts. This is how intentional shutdowns don't
   get resurrected. If the supervisor keeps relaunching a broken core, create `data/.maintenance`
@@ -38,8 +39,10 @@ loop (`hermes_mode`, opt-in — §Hermes). Doc set: `prd.md` → `design.md` (§
 - **Mic hot-swap recovery** (`core/audio/mic.py`): `config.MIC_RECOVER` / `MIC_RECOVER_INTERVAL_S`
   (default 2s). On headset unplug the listener reopens; on recover it speaks "Microphone is back."
   Trace kinds: `mic_lost` / `mic_recovered`.
-- Overlay auto-reconnects (~1 s) → expect **2 WS clients** (orb + panel). Changing the STT model
-  triggers a one-time ~150 MB download (pre-download or the first turn stalls).
+- Overlay uses **1 authenticated WS client** in Electron main (`overlay/core-connection.js`), fanning
+  out scoped IPC to orb + panel. Run isolated tests with `.venv312\Scripts\python.exe -m unittest
+  discover -s tests` and `.venv312\Scripts\python.exe scripts/test_bridge.py` (never against `data/`).
+  Changing the local STT model triggers a one-time ~150 MB download (pre-download or the first turn stalls).
 
 ## Debugging ("check the log")
 

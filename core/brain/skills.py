@@ -11,7 +11,7 @@ import re
 
 from core import config
 
-_DIR = config.ROOT / "skills"
+_DIR = config.SKILLS_DIR
 _cache: dict = {}          # path -> (mtime, parsed)
 _STOP = {"the", "a", "an", "to", "of", "and", "or", "for", "in", "on", "is", "it", "my",
          "me", "you", "i", "can", "do", "how", "what", "please", "with", "this", "that"}

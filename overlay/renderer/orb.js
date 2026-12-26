@@ -2,7 +2,7 @@
 // it never shows text. Single-click = talk (instant), right-click = panel.
 // Multiple switchable designs (set from the panel → core → 'orb' message).
 
-const WS_URL = 'ws://127.0.0.1:8765';
+
 const canvas = document.getElementById('orb');
 const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: false, antialias: true });
 
@@ -651,6 +651,7 @@ let micLevel = 0, lvlEnv = 0;      // live input level (WS "level") → voice-re
 function retarget() {
   // Core unreachable: the orb must not keep animating as if all is well — go grey/dim
   // so a dead core is VISIBLE (it silently reconnects and recolors when the core is back).
+  document.body.dataset.mode = offline ? 'offline' : special ? 'decision' : recording ? 'mic' : 'idle';
   tSat = offline ? 0.0 : 1.0;
   if (offline) { tHue = 0; tInt = 0.08; return; }
   if (special === 'preview') { tHue = 35; tInt = 0.85; }
@@ -664,14 +665,19 @@ function retarget() {
   if (userHue !== null) tHue = userHue;
 }
 
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const finePointer = matchMedia('(hover: hover) and (pointer: fine)');
 const t0 = performance.now();
 let lastFrame = t0, rafId = null;
 function frame(now) {
-  const time = (now - t0) / 1000;
+  const quiet = reduceMotion.matches;
+  const fps = quiet ? 8 : recording || speaking || hover || agentState === 'active' ? 60 : 24;
+  if (now - lastFrame < 1000 / fps - 1) { rafId = requestAnimationFrame(frame); return; }
+  const time = quiet ? 0 : (now - t0) / 1000;
   // Time-based smoothing (λ=5/s ≈ the old 0.08/frame at 60fps) — a per-frame constant made
   // state transitions run 2.4× faster on a 144Hz display than on 60Hz.
   const dt = Math.min((now - lastFrame) / 1000, 0.1); lastFrame = now;
-  const k = 1 - Math.exp(-5.0 * dt);
+  const k = quiet ? 1.0 : 1 - Math.exp(-5.0 * dt);
   const dh = ((tHue - hue + 540) % 360) - 180;   // shortest path around the hue wheel
   hue = (hue + dh * k + 360) % 360;
   intensity += (tInt - intensity) * k;
@@ -688,7 +694,7 @@ function frame(now) {
   gl.uniform2f(uRes, canvas.width, canvas.height);
   gl.uniform1f(uTime, time);
   gl.uniform1f(uHue, hue);
-  gl.uniform1f(uInt, disp);
+  gl.uniform1f(uInt, quiet ? tInt : disp);
   gl.uniform1f(uSatLoc, sat);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
@@ -702,21 +708,14 @@ document.addEventListener('visibilitychange', () => {
   else if (rafId === null) { lastFrame = performance.now(); rafId = requestAnimationFrame(frame); }
 });
 
-// ---- websocket ----
-let ws = null, offline = false, offlineTimer = null;
-function connect() {
-  ws = new WebSocket(WS_URL);
-  ws.onopen = () => {
-    if (offlineTimer) { clearTimeout(offlineTimer); offlineTimer = null; }
-    offline = false; retarget();
-  };
-  ws.onclose = () => {
-    // brief reconnects (core restart) shouldn't flicker; >5s down = genuinely offline
-    if (!offlineTimer) offlineTimer = setTimeout(() => { offline = true; retarget(); }, 5000);
-    setTimeout(connect, 1000);
-  };
-  ws.onmessage = (e) => {
-    const m = JSON.parse(e.data);
+// The main process provides only state and appearance to the orb.
+let offline = true;
+window.overlay.subscribe(m => {
+    if (m.type === 'connection') {
+      offline = !m.online;
+      if (offline) { recording = speaking = false; special = null; }
+    }
+    if (m.type === 'decision_closed') special = null;
     if (m.type === 'state') agentState = m.state;
     else if (m.type === 'recording') { recording = m.on; if (!m.on) { micLevel = 0; lvlEnv = 0; } }
     else if (m.type === 'speaking') speaking = m.on;
@@ -731,10 +730,8 @@ function connect() {
       else if (['done', 'canceled', 'killed', 'error'].includes(m.status)) special = null;
     }
     retarget();
-  };
-}
-function send(o) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); }
-connect();
+});
+function send(msg) { window.overlay.command(msg); }
 
 // ---- interactions ----
 // Single-click talks INSTANTLY — this is the product's most frequent gesture, and the old
@@ -758,10 +755,11 @@ canvas.addEventListener('mousedown', (e) => { if (e.button === 0) flash = Math.m
 // Drag to reposition (5px threshold separates it from click-to-talk). Screen coords stay
 // valid while the window moves under the cursor; the release click is suppressed.
 let dragFrom = null, dragging = false;
-canvas.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !e.isPrimary || dragFrom) return;
   suppressClick = false;   // a stale suppress (drag released off-canvas → no click event) must not eat this press
   dragFrom = { x: e.screenX, y: e.screenY };
+  canvas.setPointerCapture(e.pointerId);
   dragging = false;
 });
 window.addEventListener('mousemove', (e) => {
@@ -774,11 +772,14 @@ window.addEventListener('mousemove', (e) => {
     }
   }
 });
-window.addEventListener('mouseup', (e) => {
-  if (e.button !== 0) return;
+function finishDrag() {
   if (dragging) { suppressClick = true; window.overlay.orbDragEnd(); }
   dragFrom = null; dragging = false;
-});
+}
+canvas.addEventListener('pointerup', finishDrag);
+canvas.addEventListener('pointercancel', finishDrag);
+canvas.addEventListener('lostpointercapture', finishDrag);
+window.addEventListener('blur', finishDrag);
 
 // click-through everywhere except over the orb disc (keeps your screen usable);
 // the same hit-test drives the hover lift.
@@ -786,19 +787,9 @@ let through = true;
 window.addEventListener('mousemove', (e) => {
   const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
   const over = Math.hypot(e.clientX - cx, e.clientY - cy) < Math.min(cx, cy) * 0.92;
-  hover = over || dragging;
+  hover = (over && finePointer.matches) || dragging;
   if (dragging) return;                       // never re-enable click-through mid-drag
   if (over && through) { through = false; window.overlay.setClickThrough(false); }
   else if (!over && !through) { through = true; window.overlay.setClickThrough(true); }
 });
 window.addEventListener('mouseout', () => { if (!dragging) hover = false; });
-
-window.overlay.onHotkey((name) => {
-  if (name === 'talk') send({ type: 'listen_toggle' });
-  else if (name === 'pause') send({ type: agentState === 'paused' ? 'resume' : 'pause' });
-  else if (name === 'kill') send({ type: 'kill' });
-});
-
-// Turn-off: forward the core shutdown over this window's WS too (belt-and-suspenders
-// so the core is told to stop even if the panel's socket is down).
-if (window.overlay.onCoreShutdown) window.overlay.onCoreShutdown(() => send({ type: 'shutdown' }));

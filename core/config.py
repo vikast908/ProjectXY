@@ -16,8 +16,10 @@ except Exception:  # python-dotenv not installed yet — env vars still work
 
 # --- paths ---
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
-DATA_DIR.mkdir(exist_ok=True)
+PROFILE = Path(os.environ.get("PROJECTXY_PROFILE", ROOT)).resolve()
+SKILLS_DIR = PROFILE / "skills"
+DATA_DIR = PROFILE / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "projectxy.sqlite"
 
 # --- brain / OpenRouter ---
@@ -91,7 +93,7 @@ DESTRUCTIVE_TOOLS = {"run_shell"}  # tools always requiring confirm (in "ask" mo
 # Permission mode for destructive actions (Settings → Permissions, WS set_permissions, persisted).
 # "allow" = always allow: no confirm prompts for destructive actions (kill switch, spoken "stop",
 #           and the ask_user tool still work). "ask" = confirm each destructive action (design §9).
-PERMISSION_MODE = os.environ.get("PROJECTXY_PERMISSIONS", "allow").lower()
+PERMISSION_MODE = os.environ.get("PROJECTXY_PERMISSIONS", "ask").lower()
 
 # --- audio: speech-to-text (OpenRouter Fish Audio primary, faster-whisper fallback; design §7) ---
 # Backend: "openrouter" (cloud via /audio/transcriptions), "local" (faster-whisper), or "auto" (openrouter if key set, else local).
@@ -283,11 +285,16 @@ _LOG_MAX_BYTES = 20 * 1024 * 1024
 _log_writes = 0
 
 
+VERBOSE_DIAGNOSTICS = os.environ.get("PROJECTXY_VERBOSE_DIAGNOSTICS") == "1"
+
+
 def dlog(msg: str) -> None:
     """Unified flushed debug log for the whole app -> data/projectxy.log.
     Size-capped: rotates to .1 (keeping one generation) so weeks of always-on
     use can't silently fill the disk."""
     global _log_writes
+    if not VERBOSE_DIAGNOSTICS:
+        return
     try:
         from datetime import datetime
         path = DATA_DIR / "projectxy.log"

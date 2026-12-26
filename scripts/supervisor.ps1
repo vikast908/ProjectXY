@@ -1,5 +1,5 @@
 # ProjectXY supervisor - keeps the always-on core actually always on.
-# Health-checks ws://127.0.0.1:8765 every 20s; after 2 consecutive failures it
+# Health-checks the authenticated core every 20s; after 2 consecutive failures it
 # relaunches the core (and the overlay if Electron is gone). Without this, one
 # unhandled exception (a CUDA hiccup is enough) leaves Jarvis dead until a human
 # notices the orb went grey.
@@ -25,25 +25,28 @@ function Log($msg) {
 }
 
 function CoreAlive {
-    try {
-        $c = New-Object System.Net.Sockets.TcpClient
-        $ok = $c.ConnectAsync("127.0.0.1", 8765).Wait(2000) -and $c.Connected
-        $c.Close()
-        return $ok
-    } catch { return $false }
+    & $py (Join-Path $root "scripts/core_health.py") 2>$null
+    return $LASTEXITCODE -eq 0
 }
 
 function OverlayAlive {
-    try { return $null -ne (Get-Process electron -ErrorAction SilentlyContinue) } catch { return $false }
+    $exe = Join-Path $root "overlay/node_modules/electron/dist/electron.exe"
+    return [bool](Get-Process -Name electron -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -eq $exe })
 }
 
 function StartCore {
-    # clear stragglers first (a wedged core can hold the port without answering)
-    try {
-        Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -match 'core\.main' } |
-            ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch {} }
-    } catch {}
+    # Only the core that published this profile's endpoint can be restarted here.
+    $endpointPath = Join-Path $root "data/core-endpoint.json"
+    if (Test-Path $endpointPath) {
+        try {
+            $coreId = [int](Get-Content -Raw -LiteralPath $endpointPath | ConvertFrom-Json).pid
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$coreId"
+            if ($proc.Name -eq 'python.exe' -and $proc.CommandLine -match ' -m core\.main( |$)') {
+                Stop-Process -Id $coreId -Force
+            }
+        } catch { Log "could not verify previous core" }
+    }
     Start-Sleep -Seconds 1
     Start-Process -FilePath $py -ArgumentList "-m", "core.main" -WorkingDirectory $root -WindowStyle Hidden
     Log "core relaunched"

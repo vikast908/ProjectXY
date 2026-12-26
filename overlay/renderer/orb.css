@@ -13,3 +13,8 @@ html, body {
   display: block;
   cursor: pointer;
 }
+
+body::after{content:"";position:absolute;inset:7%;border-radius:50%;pointer-events:none}
+body[data-mode=mic]::after{border:2px solid #68e1c6;box-shadow:0 0 0 1px #14262299}
+body[data-mode=decision]::after{border:5px double #ffd469}
+body[data-mode=offline]::after{border:2px dashed #969ba3}

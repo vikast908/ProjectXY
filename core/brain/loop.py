@@ -105,6 +105,8 @@ class Brain:
                     "CHOOSE new content when nothing suitable is open.")
 
         tools = get_schemas(app.enable_actions)
+        if not app.memory_on:
+            tools = [tool for tool in tools if tool["function"]["name"] not in {"remember", "recall"}]
         final_text = ""
         had_failure = False       # a failed tool → think harder on subsequent rounds
         mutated_unverified = False # a world-changing action happened with no observation since
@@ -134,7 +136,9 @@ class Brain:
             config.dlog(f"brain round {i}: calling model (messages={len(messages)}, effort={effort})")
             trace.event("round_request", i=i, messages=len(messages), effort=effort)
             result = await asyncio.to_thread(
-                stream_round, self.client, messages, tools, self._on_delta, effort
+                stream_round, self.client, messages, tools,
+                lambda text, turn=app.turn_id: app.loop.call_soon_threadsafe(
+                    app.on_assistant_delta, text, turn), effort
             )
             config.dlog(f"brain round {i}: text={len(result.text)}c "
                         f"tools={[tc.name for tc in result.tool_calls]} finish={result.finish_reason}")

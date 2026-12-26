@@ -34,6 +34,9 @@ def event(kind: str, **data) -> None:
     # and file write are consistent even when called concurrently from worker threads.
     with _lock:
         rec = {"t": datetime.now().strftime("%H:%M:%S.%f")[:-3], "turn": _turn, "kind": kind}
+        if not config.VERBOSE_DIAGNOSTICS:
+            data = {k: v for k, v in data.items()
+                    if isinstance(v, (int, float, bool)) or k in {"tool", "source", "status", "mode"}}
         rec.update(data)
         line = json.dumps(rec, ensure_ascii=False, default=str)
         try:

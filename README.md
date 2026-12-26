@@ -12,11 +12,12 @@ docs before the code:
 
 ```
 core/      Python service — state machine, brain (OpenRouter) + optional Hermes-Agent brain (ACP),
-           voice: STT (faster-whisper, GPU large-v3-turbo / CPU distil-small.en, device-selectable;
+           authenticated local WebSocket gateway (`gateway.py`), atomic preference persistence (`preferences.py`),
+           voice: STT (OpenRouter Fish Audio default, or local faster-whisper GPU/CPU with explicit selection;
            acoustic "hey jarvis" wake tap + live mic-level stream) +
-           TTS (Kokoro, configurable voice/accent/speed/effects — 22 voices incl. Hindi); perception, actions
-           (desktop + browser/CDP), sessions, skills, trace log, learning memory (facts/lessons/skills),
-           mcp_actuators.py (MCP server exposing our Windows actuators to Hermes);
+           TTS (OpenRouter Fish Audio default; optional local Kokoro if installed separately, or SAPI);
+           perception, actions (desktop + browser/CDP), sessions, skills, trace log, learning memory
+           (facts/lessons/skills), mcp_actuators.py (MCP server exposing our Windows actuators to Hermes);
            audio/earcons.py (numpy earcons) + audio/ducking.py (pycaw audio ducking)
 overlay/   Electron UI — two windows: the ambient orb (14 designs + color picker; voice-reactive,
            hover/press feedback, drag-to-reposition, position persisted) + a control panel
@@ -31,6 +32,19 @@ scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 
            · install_autostart.ps1 (registers supervisor at logon) · render_orbs.py (offline shader
            contact sheets — "never author shaders blind") · test_e2e.py / inject.py
 ```
+
+> **2026-12-26 reliability, privacy & security pass:** Single authenticated local WebSocket gateway
+> (`core/gateway.py` + `overlay/core-connection.js`, token/instance in `data/core-endpoint.json`,
+> authenticated health probe `scripts/core_health.py`); OpenRouter Fish Audio cloud speech disclosure
+> & consent before opening the mic; desktop control **off** and permission policy **`ask`** by default
+> on new profiles; Stop/Pause/mic-off discard held speech, cancel pending decisions, and mark
+> interrupted desktop/browser actions `unknown` with consistent per-action IDs; in-flow Cancel preview
+> banner waiting for visible acknowledgement; atomic preference rollback + client resync
+> (`core/preferences.py`); session-bound turns & read-only past-chat view; Hermes stale-chunk &
+> `toolCallId` isolation; FTS5 quoted-token search; default trace redaction
+> (`PROJECTXY_VERBOSE_DIAGNOSTICS=1` opts back in); compact `680×480` / 125–200% DPI UI fixes;
+> 41 isolated offline tests (`tests/test_controls.py`, `tests/test_panel.py`) + Node bridge check
+> (`scripts/test_bridge.py`). See `improvement-plan.md` for full status & benchmarks.
 
 > **Current status:** Phases 0–2 built and running; Phase 3 largely complete — see `design.md` §0
 > (as-built) and `plan.md` §4. Includes sessions chat history, browser control (CDP), a per-task skill
@@ -57,7 +71,7 @@ scripts/   run.ps1 (launch both; removes .maintenance marker) · supervisor.ps1 
 # 1) Python env (3.11–3.12 recommended for ML wheels; 3.13 works for Tier-0)
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt          # Tier-0 always; comment/uncomment tiers as you go
+pip install -r requirements.txt          # Tier-0 always; Kokoro is commented out (install separately for local TTS)
 
 # 2) Configure
 copy .env.example .env                    # then put your OPENROUTER_API_KEY in .env
@@ -74,11 +88,22 @@ npm install
 npm start
 ```
 
-The core and overlay talk over a local WebSocket (`127.0.0.1:8765` by default). Start the core
-first, then the overlay. Push-to-talk and hotkeys are wired in Phase 0/1; see `design.md` §8/§10.
+The core and Electron main process talk over a single authenticated local WebSocket (endpoint,
+per-run token, and instance ID are published to `data/core-endpoint.json`). Start the core first,
+then the overlay. The control panel and orb never connect to the socket or hold credentials directly.
+Run the isolated test suite with:
 
-> **Privacy:** voice stays local; screen content is sent to OpenRouter when perception runs.
-> Run on a personal machine. See `prd.md` NFR-Privacy.
+```powershell
+python -m unittest discover -s tests
+python scripts/test_bridge.py
+```
+
+> **Privacy:** By default, **OpenRouter Fish Audio is used for both STT and TTS**, so captured
+> speech can be sent to OpenRouter before the wake word is checked unless you choose local speech
+> (`faster-whisper` / optional local `Kokoro`, which is commented out in `requirements.txt` and
+> requires separate installation). Screen content is sent to OpenRouter when perception runs.
+> Default diagnostics omit raw transcripts and tool payloads (`PROJECTXY_VERBOSE_DIAGNOSTICS=1`
+> opts back in). Run on a personal machine. See `prd.md` NFR-Privacy.
 
 > **Optional LLM tracing (Langfuse):** off by default. Set `LANGFUSE_PUBLIC_KEY` +
 > `LANGFUSE_SECRET_KEY` (+ `LANGFUSE_BASE_URL` for US/self-hosted) in `.env` and `pip install langfuse`

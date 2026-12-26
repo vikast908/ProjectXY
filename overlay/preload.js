@@ -7,7 +7,11 @@ contextBridge.exposeInMainWorld('overlay', {
   getFilePath: (file) => {
     try { return webUtils.getPathForFile(file); } catch (e) { return (file && file.path) || ''; }
   },
-  onHotkey: (cb) => ipcRenderer.on('hotkey', (_e, name) => cb(name)),   // orb
+  subscribe: cb => {
+    ipcRenderer.on('core-event', (_e, msg) => cb(msg));
+    ipcRenderer.send('core-ready');
+  },
+  command: msg => ipcRenderer.send('core-command', msg),
   setClickThrough: (through) => ipcRenderer.send('set-click-through', through), // orb
   orbDrag: (dx, dy) => ipcRenderer.send('orb-drag', { dx, dy }),        // orb: reposition
   orbDragEnd: () => ipcRenderer.send('orb-drag-end'),                   // orb: clamp + persist

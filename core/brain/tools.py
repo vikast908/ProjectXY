@@ -276,27 +276,41 @@ async def _dispatch_browser(app, name: str, args: dict) -> dict:
     if not browser.available():
         return {"text": "[browser control unavailable — Playwright or Chrome not found]"}
     desc = _browser_desc(name, args)
+    turn_id = getattr(app, "turn_id", None)
+    action_id = f"{turn_id}-{app.action_seq}" if turn_id else None
+    async def emit_step(status: str, text: str):
+        try:
+            await app.emit_action(name, status, text, action_id=action_id)
+        except TypeError:
+            await app.emit_action(name, status, text)
+
     if name not in _BROWSER_READONLY:                 # mutating: kill-check + shadow preview
         app._browser_active_turn = True               # a real browser action → lock out desktop input
         # (read-only browser_tabs/browser_read/browser_wait do NOT lock, so a task can still
         #  read the browser and then legitimately act on the desktop)
-        if app.kill_event.is_set():
-            raise permissions.KillSignal()
-        if app.shadow_mode and not await app.preview(desc):
-            app.memory.log_action(name, json.dumps(args), "canceled")
-            return {"text": f"[CANCELED by user] {desc}"}
-        if app.kill_event.is_set():
-            raise permissions.KillSignal()
-    await app.emit_action(name, "running", desc)
+        refusal = await permissions.authorize(app, name, args, desc)
+        if refusal:
+            status = "denied" if refusal.startswith("[DENIED") else "canceled"
+            app.memory.log_action(name, "{}", status)
+            await emit_step(status, desc)
+            return {"text": refusal}
+    await emit_step("running", desc)
     try:
+        if app.kill_event.is_set() or not app.enable_actions:
+            await emit_step("canceled", f"Canceled: {desc}")
+            raise permissions.KillSignal()
         result = await asyncio.wait_for(_browser_call(name, args), timeout=35)
+    except asyncio.CancelledError:
+        app.memory.log_action(name, "{}", "unknown")
+        await emit_step("unknown", "Stopped further steps. Check the last action.")
+        raise
     except asyncio.TimeoutError:
         app.memory.log_action(name, json.dumps(args), "error", "timeout")
-        await app.emit_action(name, "error", desc)
+        await emit_step("error", desc)
         return {"text": f"[timed out: {desc}]"}
     status = "error" if str(result).startswith("[") else "done"
     app.memory.log_action(name, json.dumps(args), status, str(result)[:2000])
-    await app.emit_action(name, status if status == "done" else "error", desc)
+    await emit_step(status if status == "done" else "error", desc)
     return {"text": str(result)}
 
 
@@ -349,6 +363,7 @@ async def dispatch(app, name: str, args: dict) -> dict:
     """Execute one tool call with full tracing. Returns {"text", "image_b64"?}."""
     import time as _t
     t0 = _t.time()
+    app.action_seq += 1
     trace.event("tool_call", tool=name, args=args)
     try:
         out = await _dispatch(app, name, args)
@@ -364,6 +379,10 @@ async def dispatch(app, name: str, args: dict) -> dict:
 
 
 async def _dispatch(app, name: str, args: dict) -> dict:
+    if not app.memory_on and name in {"remember", "recall"}:
+        return {"text": "[DENIED: memory is off]"}
+    if not app.enable_actions and name in _BROWSER_NAMES | _DESKTOP_ALL | {"clipboard_get", "clipboard_set"}:
+        return {"text": "[DENIED: control is disabled]"}
     if name in _BROWSER_NAMES:
         return await _dispatch_browser(app, name, args)
 
@@ -382,8 +401,9 @@ async def _dispatch(app, name: str, args: dict) -> dict:
         return {"text": txt if txt else "(clipboard is empty)"}
     if name == "clipboard_set":
         from core.actions import clipboard
-        ok = await asyncio.to_thread(clipboard.set_text, args.get("text", ""))
-        return {"text": "copied to clipboard" if ok else "[clipboard set failed]"}
+        result = await permissions.guarded(app, name, args, lambda:
+            "copied to clipboard" if clipboard.set_text(args.get("text", "")) else "[clipboard set failed]")
+        return {"text": result}
 
     if name == "capture_screen":
         await app.emit_action(name, "running", "Looking at the screen")
@@ -395,7 +415,7 @@ async def _dispatch(app, name: str, args: dict) -> dict:
             # run them concurrently instead of back-to-back (was ~6.6s serial).
             jobs = [asyncio.to_thread(capture.finish_ocr, cap)]
             if vision.enabled():
-                await app.emit_action(name, "running", "Describing the screen")
+                await app.emit_action(name, "running", "Describing the screen (remote vision)")
                 jobs.append(asyncio.to_thread(vision.describe, cap["image_b64"],
                                               app.last_user_text()))
             results = await asyncio.gather(*jobs, return_exceptions=True)

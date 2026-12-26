@@ -96,6 +96,12 @@ def _effective_engine() -> str:
     return _resolve() or "none"
 
 
+def set_backend(name: str):
+    global _backend
+    config.TTS_BACKEND = name
+    _backend = None
+
+
 def current_engine() -> str:
     return _effective_engine()
 

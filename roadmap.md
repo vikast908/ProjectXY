@@ -3,6 +3,26 @@
 Living list of things intentionally punted. Newest intent at top. See `design.md`
 §0 (as-built) and `plan.md` §4 (phases) for what's already shipped.
 
+## Reliability, privacy & auth hardening — ✅ SHIPPED 2026-12-26 (see `design.md` §0 & `improvement-plan.md`)
+
+Completed offline-verifiable hardening without touching production `data/`:
+- **Authenticated single-connection gateway** (`core/gateway.py`, `overlay/core-connection.js`,
+  `scripts/core_health.py`): token/instance handshake, scoped IPC, request-ID deduplication, stale
+  socket cleanup, and authenticated supervisor/restart probes.
+- **Privacy & defaults**: OpenRouter Fish Audio default disclosure, cloud STT consent gate before
+  mic capture, desktop control off and `ask` mode default on new profiles, trace/action log redaction,
+  and remote vision action labeling.
+- **Interruption & turn integrity**: held-audio invalidation on Stop/Pause/mic-off, `on_kill()`
+  respects `PAUSED`/`OFF`, in-flow Cancel preview banner with visible ack + disconnect fail-closed,
+  consistent `actionId` + `"unknown"` status on cancel (desktop & browser), session/turn-bound
+  `_start_turn()` cleanup, Hermes `_turn_id` and `toolCallId` isolation, atomic preference rollback
+  with client resync (`core/preferences.py`), and quoted FTS5 search tokens.
+- **Isolated test harness**: `tests/test_controls.py` (26 tests), `tests/test_panel.py` (15 Playwright
+  tests), `scripts/test_bridge.py`, and `scripts/scratch_core.py` (production `data/` verified untouched).
+- **Still pending (live/hardware):** GiB unit fix in `e2e_suite2.py` verifier, live mic/headset unplug
+  & audio ducking verification, Windows Narrator pass, live OpenRouter p50/p95 benchmarks, Hermes
+  Python 3.11 vs 3.14 venv mismatch warning, and mid-session TTS switch to SAPI before restart.
+
 ## e2e suite v2 — ⏳ DEFERRED 2026-07-06 (finish tomorrow)
 
 `e2e_suite2.py` (~21 local-brain tasks ×5 + 12 Hermes tasks ×3, driven over WS with per-trial
